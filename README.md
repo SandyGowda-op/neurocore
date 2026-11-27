@@ -453,6 +453,9 @@ The data comes from `python3 compiler/fashion/fetch_fashion.py`, which
 downloads it from Zalando's GitHub repository (MIT License) and checks the
 published MD5s; the data isn't committed.
 
+Full write-up, with how this relates to published work (PATCH, SparseGPT,
+SpenseGPT): [results log, 2026-11-28](docs/results/2026-11-28-fashion-tile-policy.md).
+
 ## Performance
 
 Cycle counts from `accelerator_top_tb`, one 8×8 tile:
