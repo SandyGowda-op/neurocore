@@ -114,6 +114,17 @@ s=$(TAGSUFFIX=_noguard DEFS="-DNO_SHM_GUARD" sh scripts/run_shm.sh 2>&1)
 n=$(echo "$s" | grep -E "^haz_" | grep -c "FAIL")
 check "  neg. control: no window guard (haz_sw/lw/lw_known)" FAIL "$([ "$n" = 3 ] && echo FAIL || echo PASS)" "$n/3 fail"
 
+# 5d. RV32I integer ALU + branches vs a reference model (argmax + 50 random programs)
+s=$(TAGSUFFIX=_ok sh scripts/run_isa.sh 50 2>&1)
+r=$(echo "$s" | grep -q "isa: 51 passed, 0 failed" && echo PASS || echo FAIL)
+check "RV32I ALU + branches vs reference (argmax + 50 random)" PASS "$r"
+s=$(TAGSUFFIX=_noalu DEFS="-DNO_ALU_FUNCT3" sh scripts/run_isa.sh 10 2>&1)
+r=$(echo "$s" | grep -q " 0 passed" && echo FAIL || echo PASS)
+check "  neg. control: ALU funct3 ignored (all adds)" FAIL "$r"
+s=$(TAGSUFFIX=_nobr DEFS="-DNO_BRANCH_FUNCT3" sh scripts/run_isa.sh 10 2>&1)
+r=$(echo "$s" | grep -q " 0 passed" && echo FAIL || echo PASS)
+check "  neg. control: branch funct3 ignored (all BEQ)" FAIL "$r"
+
 # 6. random-matrix sweep through the full system
 if [ "$SEEDS" -gt 0 ]; then
   sh scripts/run_random_sweep.sh "$SEEDS" >/dev/null 2>&1

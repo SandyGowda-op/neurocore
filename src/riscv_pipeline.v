@@ -308,9 +308,26 @@ module riscv_pipeline (
         ? wb_data :
 
     rf_rs2_data;
+    // RV32I branch compare (funct3): BEQ 000, BNE 001, BLT 100, BGE 101, BLTU 110, BGEU 111.
+    // 010/011 are not branches in RV32I: never taken.
+    reg id_branch_cond;
+    always @(*) begin
+        case (id_funct3)
+`ifdef NO_BRANCH_FUNCT3
+            default: id_branch_cond = (branch_rs1_val == branch_rs2_val);   // old: every branch is BEQ
+`else
+            3'b000:  id_branch_cond = (branch_rs1_val == branch_rs2_val);
+            3'b001:  id_branch_cond = (branch_rs1_val != branch_rs2_val);
+            3'b100:  id_branch_cond = ($signed(branch_rs1_val) <  $signed(branch_rs2_val));
+            3'b101:  id_branch_cond = ($signed(branch_rs1_val) >= $signed(branch_rs2_val));
+            3'b110:  id_branch_cond = (branch_rs1_val <  branch_rs2_val);
+            3'b111:  id_branch_cond = (branch_rs1_val >= branch_rs2_val);
+            default: id_branch_cond = 1'b0;
+`endif
+        endcase
+    end
     wire branch_taken =
-    id_branch && pc_write &&
-    (branch_rs1_val == branch_rs2_val);
+    id_branch && pc_write && id_branch_cond;
     wire [31:0] branch_target = //COMPUTE SIGNAL FOR BRANCH TARGET
     ifid_pc_out + id_imm;
     assign ifid_flush = //FLUSH SIGNAL FOR BEQ
@@ -359,6 +376,7 @@ module riscv_pipeline (
     wire [6:0]  idex_opcode;
     wire        idex_mem_read, idex_mem_write, idex_mem_to_reg, idex_reg_write, idex_alu_src;
     wire [2:0] idex_funct3;
+    wire       idex_funct7b5;
 
     id_ex id_ex_inst (
         .clk(clk),
@@ -374,6 +392,7 @@ module riscv_pipeline (
         .rd_in(id_rd),
         .opcode_in(id_opcode),
         .funct3_in(id_funct3),
+        .funct7b5_in(ifid_instr_out[30]),
 
         .alu_src_in(id_alu_src),
         .mem_read_in(id_mem_read),
@@ -390,6 +409,7 @@ module riscv_pipeline (
         .rd_out(idex_rd),
         .opcode_out(idex_opcode),
         .funct3_out(idex_funct3),
+        .funct7b5_out(idex_funct7b5),
         .alu_src_out(idex_alu_src),
         .mem_read_out(idex_mem_read),
         .mem_write_out(idex_mem_write),
@@ -439,10 +459,37 @@ module riscv_pipeline (
 
     wire [31:0] alu_b = idex_alu_src ? idex_imm : forwarded_rs2;
 
+    // RV32I integer ALU for OP (0110011) and OP-IMM (0010011), selected by funct3;
+    // instr[30] picks SUB (OP only) and SRA/SRAI. Loads/stores use the add (address).
+    wire ex_is_op    = (idex_opcode == 7'b0110011);
+    wire ex_is_opimm = (idex_opcode == 7'b0010011);
+    wire [4:0] ex_shamt = alu_b[4:0];
+    // SRA kept in its own signed wire: inside a ?: with an unsigned operand,
+    // $signed(x) >>> n would be evaluated unsigned (a logical shift).
+    wire signed [31:0] ex_sra = $signed(forwarded_rs1) >>> ex_shamt;
+    reg  [31:0] ex_alu_op;
+    always @(*) begin
+        case (idex_funct3)
+            3'b000:  ex_alu_op = (ex_is_op && idex_funct7b5) ? (forwarded_rs1 - alu_b) : (forwarded_rs1 + alu_b);
+            3'b001:  ex_alu_op = forwarded_rs1 << ex_shamt;
+            3'b010:  ex_alu_op = {31'd0, $signed(forwarded_rs1) < $signed(alu_b)};
+            3'b011:  ex_alu_op = {31'd0, forwarded_rs1 < alu_b};
+            3'b100:  ex_alu_op = forwarded_rs1 ^ alu_b;
+            3'b101:  ex_alu_op = idex_funct7b5 ? ex_sra : (forwarded_rs1 >> ex_shamt);
+            3'b110:  ex_alu_op = forwarded_rs1 | alu_b;
+            default: ex_alu_op = forwarded_rs1 & alu_b;
+        endcase
+    end
     wire [31:0] normal_alu_result =
     (idex_opcode == 7'b0110111) ?
         idex_imm :
+`ifdef NO_ALU_FUNCT3
+        (forwarded_rs1 + alu_b);                       // old: every OP/OP-IMM is an add
+`else
+    (ex_is_op || ex_is_opimm) ?
+        ex_alu_op :
         (forwarded_rs1 + alu_b);
+`endif
 
     wire [31:0] alu_result_ex =
     idex_is_relu ?

@@ -22,6 +22,7 @@ it trusts the descriptor, which keeps the control logic small.
 - [K-tile accumulation](#k-tile-accumulation)
 - [Fused ReLU](#fused-relu)
 - [Shared data memory](#shared-data-memory)
+- [CPU instruction set](#cpu-instruction-set)
 - [Performance](#performance)
 - [Area and timing](#area-and-timing)
 - [Known limits](#known-limits)
@@ -32,7 +33,7 @@ it trusts the descriptor, which keeps the control logic small.
 ## Architecture
 
 ```
-   RISC-V 5-stage pipeline (RV32I subset + custom-0)
+   RISC-V 5-stage pipeline (RV32I integer ALU, branches, LW/SW, LUI + custom-0)
      │  SW 0x2000-0x2FFF ──────────► descriptor memory (128 × 8 words)
      │  FMAC_SETDESC / FMAC_START ─► descriptor fetch unit ─► descriptor controller
      │                                                          │ flags[0]: dense / sparse
@@ -49,6 +50,10 @@ it trusts the descriptor, which keeps the control logic small.
 
 - **CPU:** 5-stage in-order pipeline, branches resolved in ID, forwarding into
   EX and into the ID branch compare, load-use stall, register-file write-through.
+  Instructions: all RV32I register and immediate ALU ops (`ADD SUB SLL SLT SLTU
+  XOR SRL SRA OR AND` and the `I` forms), all six branches (`BEQ BNE BLT BGE BLTU
+  BGEU`), `LW`, `SW`, `LUI`, and the custom ops. No `JAL`/`JALR`, byte/half
+  loads and stores, `AUIPC`, or multiply yet.
 - **Accelerator:** one 8×8 tile per descriptor. Dense: 512 MACs. Sparse 2:4:
   256 MACs on compressed A plus 3-bit metadata per group of four.
 
@@ -118,6 +123,9 @@ fused ReLU, single jobs + 4-tile layer (5/5 seeds)         ok (PASS)
   neg. control: ReLU disabled                              ok (FAIL)
 shared-memory window: LW/SW + hazards (5/5 pass)           ok (PASS)
   neg. control: no window guard (haz_sw/lw/lw_known)       ok (FAIL, 3/3 fail)
+RV32I ALU + branches vs reference (argmax + 50 random)     ok (PASS)
+  neg. control: ALU funct3 ignored (all adds)              ok (FAIL)
+  neg. control: branch funct3 ignored (all BEQ)            ok (FAIL)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
 ```
 
@@ -248,6 +256,36 @@ instructions of `FMAC_READ`, but the 63-cycle write-back uses up that saving, so
 for one tile the two paths are about even. The `LW` path pays off once results
 stay in memory for the next layer or the CPU only needs some of them.
 
+## CPU instruction set
+
+The CPU used to execute every register/immediate ALU instruction as an add, and
+every branch as `BEQ`. A `SUB` or `BNE` did not fault, it quietly gave the wrong
+answer. It now decodes the full RV32I integer ALU and all six branches.
+
+`isa_tb` checks the pipeline against a small instruction-set simulator written
+in Python (`scripts/gen_isa_progs.py`):
+
+- **random programs:** every ALU op and immediate form (with sign and shift edge
+  values), forward branches of all six types, counted loops closed by
+  `BLT`/`BNE`/`BGE`/`BLTU`/`BGEU`, and `LW`/`SW`. Sources are picked mostly from
+  the last 1–3 results, so forwarding at distance 1, 2 and 3 and load-use stalls
+  are exercised. All 32 registers are compared at the end.
+- **argmax:** 10 signed scores stored with `SW`, then a loop (`SLLI`, `LW`, `BGE`,
+  `BLT`) finds the index of the largest, the "which digit is it" step at the end
+  of a classifier. 117 cycles.
+
+| Run | Result |
+|---|---|
+| argmax + 200 random programs, Icarus 12 and 14 | 201/201 |
+| same with `-DNO_ALU_FUNCT3` / `-DNO_BRANCH_FUNCT3` | 0/21 each (as they should) |
+| existing CPU program (`riscv_pipeline_tb`) | 3209 cycles, unchanged |
+
+The random test found one bug in the first version of this change. `SRA`/`SRAI`
+did a logical shift because `$signed(x) >>> n` sat inside a `?:` whose other
+branch was unsigned, and Verilog then evaluates the whole expression as
+unsigned. It is now a separate signed wire. The regression runs 50 random
+programs; `sh scripts/run_isa.sh 200` runs more.
+
 ## Performance
 
 Cycle counts from `accelerator_top_tb`, one 8×8 tile:
@@ -301,8 +339,8 @@ Reproduce: `sh scripts/synth_nangate.sh accelerator_top 10`,
 - Write-back stores the low 32 bits of each result (no saturation yet).
 - The shared data memory is a behavioural model (not synthesisable;
   black-boxed in synthesis).
-- CPU instruction subset: `ADD`, `ADDI`, `LUI`, `LW`, `SW`, `BEQ` + custom ops.
-  No multiply, `SUB`, `SLT` or shifts.
+- CPU: no `JAL`/`JALR` (so no function calls), no byte/halfword loads and
+  stores, no `AUIPC`, no multiply.
 - In Icarus the sparse result is read through a hierarchical reference (an
   Icarus port limitation); other tools use the port path.
 - The dense MAC counter is cumulative across jobs (it does not reset per job).
@@ -340,8 +378,7 @@ legacy/               retired RTL, old flow scripts, early SVA files
 
 1. Make the accelerator usable as a small NPU: ~~write results to `dst_addr`~~,
    ~~a CPU-visible shared data window~~, ~~K-tile accumulation (`FLAG_ACCUMULATE`)~~, ~~fused ReLU (`FLAG_RELU_ENABLE`)~~ (done),
-   and `SUB`/`SLT`/`BLT`/shifts
-   on the CPU.
+   and ~~the RV32I ALU and branches on the CPU~~ (done).
 2. A small compiler that takes a trained network, chooses dense or 2:4 per
    tile, and emits descriptors and the RISC-V program; then digit recognition
    (8×8 images) running on NeuroCore, reporting accuracy against cycles.
