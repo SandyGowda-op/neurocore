@@ -13,6 +13,7 @@ were written earlier and describe the design as it was at the time.
 | `reports/` | Benchmark and synthesis reports from earlier phases |
 | `verification/` | Verification **plans** |
 | `learning/` | Study notes on the SystemVerilog and architecture concepts used here |
+| `results/` | **Results log**: one dated, reproducible entry per measured result (commit, tools, commands, numbers, limits) |
 | `project_milestones.md`, `engineering_journal.md` | Timeline and working log |
 
 **Note on `verification/` and `learning/`:** these describe CocoTB environments,

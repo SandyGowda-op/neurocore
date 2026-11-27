@@ -44,11 +44,13 @@ def forward(W1, W2, X):
     h = np.maximum(X @ W1, 0.0)
     return h, h @ W2
 
-def train(W1, W2, X, y, epochs, lr, M1=None, M2=None, seed=0):
+def train(W1, W2, X, y, epochs, lr, M1=None, M2=None, seed=0, log=None):
+    """log(epoch, W1, W2): optional per-epoch hook (read-only; does not affect training)."""
     rng = np.random.default_rng(seed)
     p = [W1, W2]; m = [np.zeros_like(W1), np.zeros_like(W2)]; v = [np.zeros_like(W1), np.zeros_like(W2)]
     Xs = X / 16.0                                       # train on scaled pixels; scale is folded out later
     t = 0
+    if log is not None: log(-1, p[0], p[1])            # state before the first epoch
     for ep in range(epochs):
         for b in np.array_split(rng.permutation(len(X)), max(1, len(X) // 64)):
             xb, yb = Xs[b], y[b]
@@ -61,6 +63,7 @@ def train(W1, W2, X, y, epochs, lr, M1=None, M2=None, seed=0):
                 m[i] = 0.9 * m[i] + 0.1 * g; v[i] = 0.999 * v[i] + 0.001 * g * g
                 p[i] -= lr * (m[i] / (1 - 0.9 ** t)) / (np.sqrt(v[i] / (1 - 0.999 ** t)) + 1e-8)
             if M1 is not None: p[0] *= M1; p[1] *= M2
+        if log is not None: log(ep, p[0], p[1])
     return p[0], p[1]
 
 def mask_24(tileT):                                     # tileT: 8 neurons x 8 inputs (W^T tile)
@@ -95,7 +98,7 @@ def int_forward(Q1, Q2, X):                             # exact integers, as the
     h = np.maximum(X.astype(np.int64) @ Q1, 0)
     return h @ Q2
 
-def run(tau, base, data):
+def run(tau, base, data, log=None):
     Xtr, ytr, Xte, yte = data
     W1, W2 = base
     M1, f1 = partition(W1, tau, D_H)
@@ -105,7 +108,7 @@ def run(tau, base, data):
     acc_prune = float((int_forward(P1 * M1.astype(np.int64), P2 * M2.astype(np.int64), Xte).argmax(1) == yte).mean())
     # every point gets the same fine-tune (masks held; all-ones mask for the dense baseline)
     if True:
-        W1, W2 = train(W1.copy(), W2.copy(), Xtr, ytr, 40, 1e-3, M1, M2, seed=1)
+        W1, W2 = train(W1.copy(), W2.copy(), Xtr, ytr, 40, 1e-3, M1, M2, seed=1, log=log)
     acc_f = float((forward(W1, W2, Xte / 16.0)[1].argmax(1) == yte).mean())
     Q1, s1 = quant(W1); Q2, s2 = quant(W2)
     Q1 = Q1 * M1.astype(np.int64); Q2 = Q2 * M2.astype(np.int64)

@@ -18,7 +18,7 @@ chip. A Python compiler chooses dense or 2:4 per 8×8 weight tile, and the
 result is checked bit-exact against a reference model on all 360 test images.
 With every tile 2:4 it takes **3,488 cycles per image instead of 4,573 (1.31×
 fewer), at 95.8% accuracy vs 96.4%**, a difference of 2 images out of 360
-([details](#digit-recognition-end-to-end)).
+([details](#digit-recognition-end-to-end), [results log](docs/results/)).
 
 ## Contents
 - [Architecture](#architecture)
@@ -362,6 +362,13 @@ Honest limits:
 - Cycles come from simulation, not silicon. There is no clock-frequency claim,
   since whole-design Fmax isn't measured yet.
 
+`python3 compiler/report.py` draws what the network learned. It shows the
+training and fine-tuning curves, the compiler's dense/2:4 choice for every tile
+at every τ, confusion matrices, the misclassified digits, and the first-layer
+weights. If the sweep CSV is present, it adds the measured accuracy-vs-cycles
+chart. It first re-derives the weights and stops if they differ from the
+committed models.
+
 The digits data is the UCI "Optical Recognition of Handwritten Digits" set
 (Alpaydin & Kaynak, CC BY 4.0), the 8×8 copy that ships with scikit-learn,
 stored in `compiler/digits.npz`.
@@ -442,6 +449,7 @@ sh scripts/synth_nangate.sh accelerator_top 10             # area + timing
 sh scripts/run_nn.sh                      # digit classifier, 360 images on the chip (~1 min)
 sh scripts/run_nn_sweep.sh                # accuracy vs cycles for every model (a few min)
 python3 compiler/train.py                 # retrain + re-partition (needs numpy)
+python3 compiler/report.py                # what the network learned -> results/nn_report.html (needs numpy)
 ```
 
 ## Repository layout
