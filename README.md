@@ -13,6 +13,13 @@ with its own DMA engine, computes, and the CPU reads results back with another
 custom instruction. The accelerator does not check the 2:4 sparsity pattern;
 it trusts the descriptor, which keeps the control logic small.
 
+**Headline result:** a small digit classifier runs end to end on the simulated
+chip. A Python compiler chooses dense or 2:4 per 8×8 weight tile, and the
+result is checked bit-exact against a reference model on all 360 test images.
+With every tile 2:4 it takes **3,488 cycles per image instead of 4,573 (1.31×
+fewer), at 95.8% accuracy vs 96.4%**, a difference of 2 images out of 360
+([details](#digit-recognition-end-to-end)).
+
 ## Contents
 - [Architecture](#architecture)
 - [The custom instructions](#the-custom-instructions)
@@ -23,6 +30,7 @@ it trusts the descriptor, which keeps the control logic small.
 - [Fused ReLU](#fused-relu)
 - [Shared data memory](#shared-data-memory)
 - [CPU instruction set](#cpu-instruction-set)
+- [Digit recognition, end to end](#digit-recognition-end-to-end)
 - [Performance](#performance)
 - [Area and timing](#area-and-timing)
 - [Known limits](#known-limits)
@@ -126,6 +134,8 @@ shared-memory window: LW/SW + hazards (5/5 pass)           ok (PASS)
 RV32I ALU + branches vs reference (argmax + 50 random)     ok (PASS)
   neg. control: ALU funct3 ignored (all adds)              ok (FAIL)
   neg. control: branch funct3 ignored (all BEQ)            ok (FAIL)
+digits MLP on chip, 16 images bit-exact vs reference       ok (PASS)
+  neg. control: digits MLP with ReLU disabled              ok (FAIL)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
 ```
 
@@ -286,6 +296,76 @@ branch was unsigned, and Verilog then evaluates the whole expression as
 unsigned. It is now a separate signed wire. The regression runs 50 random
 programs; `sh scripts/run_isa.sh 200` runs more.
 
+## Digit recognition, end to end
+
+A 64 → 32 → 10 classifier (no biases) for 8×8 handwritten digits, running on
+the CPU and accelerator together.
+
+**Software side** (`compiler/`):
+
+1. `train.py` (needs numpy) trains the network. Then, for each 8×8 weight tile,
+   it decides between dense and 2:4. A tile goes 2:4 if keeping the 2 largest
+   of every 4 weights retains at least a fraction τ of the tile's squared
+   magnitude. With those masks held fixed, every model is fine-tuned for the
+   same number of epochs, then quantised to int8. Pixels stay 0–16 and
+   activations stay 32-bit integers, so inference is exact integer arithmetic.
+   The results are committed in `compiler/models/`, so the regression doesn't
+   need numpy.
+2. `nncompile.py` (standard library only) lays the test images and weight tiles
+   out in the shared memory and writes 40 descriptors per batch of 8 images. It
+   also writes the RISC-V program and a bit-exact reference.
+
+**Hardware side**, for each batch of 8 images. The CPU program:
+
+- patches the batch's image address into the layer-1 descriptors with `SW`;
+- runs 32 layer-1 jobs: 4 output tiles × 8 K-tiles, using `FLAG_WRITEBACK`,
+  then `FLAG_ACCUMULATE`, with `FLAG_RELU_ENABLE` on the last;
+- runs 8 layer-2 jobs that read layer 1's output where it was written;
+- does argmax over the 10 scores of each image (`SLLI`, `LW`, `BGE`, `BLT`) and
+  stores the predicted class.
+
+The CPU never moves activations. Computing `Hᵀ = Wᵀ·Xᵀ` puts the weights in the
+compressible operand, and makes each layer's output tile exactly the next
+layer's input tile.
+
+**Results:** `sh scripts/run_nn_sweep.sh`, 360 test images (36 per class), all
+on the simulated chip.
+
+| τ | 2:4 tiles | accuracy | cycles / image | chip = reference |
+|---|---|---|---|---|
+| (dense) | 0/40 | 96.39% | 4,573 | 360/360 |
+| 0.95 | 1/40 | 96.39% | 4,546 | 360/360 |
+| 0.92 | 2/40 | 95.83% | 4,519 | 360/360 |
+| 0.90 | 9/40 | 95.83% | 4,329 | 360/360 |
+| 0.88 | 15/40 | 96.39% | 4,166 | 360/360 |
+| 0.85 | 29/40 | 95.83% | 3,786 | 360/360 |
+| 0.80 | 38/40 | 95.83% | 3,542 | 360/360 |
+| 0 (all 2:4) | 40/40 | 95.83% | 3,488 | 360/360 |
+
+- **Cycles:** making every tile 2:4 cuts cycles per image by 1.31×. The
+  accelerator is busy 96–97% of the time; the rest is the CPU's argmax and
+  descriptor patching. Measured accelerator cycles match a prediction from
+  per-job costs (890 dense, 674 sparse) to within 0.2%.
+- **Accuracy:** it stays between 95.8% and 96.4%, which is 345 to 347 of 360
+  images, so the differences are within noise for a test set this size.
+  Fine-tuning is what makes this work: with every tile forced to 2:4 and *no*
+  fine-tuning, accuracy drops to 85.3% (`train.py` prints both).
+- **Correctness:** at every point, all 360 predictions and the last batch's
+  128 output scores match the reference exactly. The regression runs 16 images
+  plus a negative control (ReLU compiled out, which must fail).
+
+Honest limits:
+- The task is small and easy, so it says little about how 2:4 holds up on
+  harder networks.
+- There are no biases, because the hardware has no bias add.
+- τ is a magnitude rule, not an accuracy-aware search.
+- Cycles come from simulation, not silicon. There is no clock-frequency claim,
+  since whole-design Fmax isn't measured yet.
+
+The digits data is the UCI "Optical Recognition of Handwritten Digits" set
+(Alpaydin & Kaynak, CC BY 4.0), the 8×8 copy that ships with scikit-learn,
+stored in `compiler/digits.npz`.
+
 ## Performance
 
 Cycle counts from `accelerator_top_tb`, one 8×8 tile:
@@ -354,11 +434,14 @@ Needs Icarus Verilog ≥ 12 and Python 3. Synthesis also needs Yosys with the
 slang plugin (OSS CAD Suite), OpenSTA, and a Nangate45 `.lib`.
 
 ```sh
-sh scripts/run_all.sh                     # everything, about 20 s
+sh scripts/run_all.sh                     # everything, about 1 min
 sh scripts/run_all.sh 200                 # same, with a 200-seed random sweep
 sh scripts/run_tb.sh riscv_pipeline_tb    # one testbench
 DEFS="-DNC_TRACE" sh scripts/run_tb.sh riscv_pipeline_tb   # with per-cycle CPU trace
 sh scripts/synth_nangate.sh accelerator_top 10             # area + timing
+sh scripts/run_nn.sh                      # digit classifier, 360 images on the chip (~1 min)
+sh scripts/run_nn_sweep.sh                # accuracy vs cycles for every model (a few min)
+python3 compiler/train.py                 # retrain + re-partition (needs numpy)
 ```
 
 ## Repository layout
@@ -370,6 +453,7 @@ verification/stale/   older unit testbenches that no longer match the RTL
 scripts/              run_all.sh, runners, program/data generators, synthesis
 scripts/history/      patch scripts that introduced past fixes (already applied)
 mem files/            program and data images
+compiler/             train.py, nncompile.py, models/ (trained + partitioned), digits.npz
 docs/                 design notes, ISA docs, decision records (see docs/README.md)
 legacy/               retired RTL, old flow scripts, early SVA files
 ```
@@ -379,9 +463,10 @@ legacy/               retired RTL, old flow scripts, early SVA files
 1. Make the accelerator usable as a small NPU: ~~write results to `dst_addr`~~,
    ~~a CPU-visible shared data window~~, ~~K-tile accumulation (`FLAG_ACCUMULATE`)~~, ~~fused ReLU (`FLAG_RELU_ENABLE`)~~ (done),
    and ~~the RV32I ALU and branches on the CPU~~ (done).
-2. A small compiler that takes a trained network, chooses dense or 2:4 per
-   tile, and emits descriptors and the RISC-V program; then digit recognition
-   (8×8 images) running on NeuroCore, reporting accuracy against cycles.
+2. ~~A small compiler that chooses dense or 2:4 per tile and emits descriptors
+   and the RISC-V program; digit recognition on NeuroCore with accuracy against
+   cycles~~ (done). Next: a harder dataset or larger network, biases, and an
+   accuracy-aware tile choice.
 3. Optional: descriptor chaining (one `START` per layer), the systolic array
    from [tpu_research](https://github.com/SandyGowda-op/tpu_research) as the
    dense engine, and an FPGA demo.

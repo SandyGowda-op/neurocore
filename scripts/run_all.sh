@@ -125,6 +125,14 @@ s=$(TAGSUFFIX=_nobr DEFS="-DNO_BRANCH_FUNCT3" sh scripts/run_isa.sh 10 2>&1)
 r=$(echo "$s" | grep -q " 0 passed" && echo FAIL || echo PASS)
 check "  neg. control: branch funct3 ignored (all BEQ)" FAIL "$r"
 
+# 5e. digit classifier end to end (compiler -> CPU program + 40 descriptors/batch), 16 images
+s=$(sh scripts/run_nn.sh compiler/models/model_tau0.85.json 2 2>&1)
+r=$(echo "$s" | grep -q "NN RESULT: PASS" && echo PASS || echo FAIL)
+check "digits MLP on chip, 16 images bit-exact vs reference" PASS "$r"
+s=$(DEFS="-DNO_RELU" sh scripts/run_nn.sh compiler/models/model_tau0.85.json 2 2>&1)
+r=$(echo "$s" | grep -q "NN RESULT: PASS" && echo PASS || echo FAIL)
+check "  neg. control: digits MLP with ReLU disabled" FAIL "$r"
+
 # 6. random-matrix sweep through the full system
 if [ "$SEEDS" -gt 0 ]; then
   sh scripts/run_random_sweep.sh "$SEEDS" >/dev/null 2>&1
