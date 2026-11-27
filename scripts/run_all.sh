@@ -133,6 +133,11 @@ s=$(DEFS="-DNO_RELU" sh scripts/run_nn.sh compiler/models/model_tau0.85.json 2 2
 r=$(echo "$s" | grep -q "NN RESULT: PASS" && echo PASS || echo FAIL)
 check "  neg. control: digits MLP with ReLU disabled" FAIL "$r"
 
+# 5f. Fashion-MNIST model (108 jobs/batch, streamed images, packed predictions), 16 images
+s=$(sh scripts/run_fashion.sh compiler/models/fashion_accuracy_081.json 2 2>&1)
+r=$(echo "$s" | grep -q "NN RESULT: PASS" && echo PASS || echo FAIL)
+check "Fashion-MNIST on chip, 16 images bit-exact vs reference" PASS "$r"
+
 # 6. random-matrix sweep through the full system
 if [ "$SEEDS" -gt 0 ]; then
   sh scripts/run_random_sweep.sh "$SEEDS" >/dev/null 2>&1

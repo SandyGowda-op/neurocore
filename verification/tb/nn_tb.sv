@@ -6,6 +6,12 @@
 //     nn_desc.mem      40 descriptors, loaded through the descriptor port
 //     nn_golden_pred.mem, nn_labels.mem, nn_golden_out_last.mem
 //   +NIMG=<n> number of images (multiple of 8).
+//   Optional (Fashion-MNIST, compiler/fashion/fcompile.py; defaults = digits):
+//     +NDESC=<n> descriptors, +OUT_OFF=<byte offset of the score tiles>,
+//     +NCHUNK=<n>: images streamed in chunks nn_chunk_<c>.mem; the CPU clears the
+//     go word after each chunk, the TB then loads the next chunk and sets it again.
+//     +PACKED: predictions are packed 8 per word (4 bits each) instead of 1 per word.
+//   Writes chip_pred.txt: the chip's prediction for every image (for the gallery).
 //   Checks: every prediction = the bit-exact reference; the last batch's 10x8
 //   output scores = reference; reports accuracy against the labels and cycles.
 //==============================================================================
@@ -27,9 +33,11 @@ module nn_tb;
         .dbg_r8(r8), .dbg_r9(r9), .dbg_accel_busy(dbg_accel_busy),
         .desc_we(desc_we), .desc_idx(desc_idx), .desc_word_off(desc_word_off), .desc_wdata(desc_wdata));
 
-    localparam integer MAXIMG = 512;
-    localparam integer OUT_OFF = 'h19C00, PRED_WORD = 'h200 / 4;
-    reg [31:0] desc [0:319];
+    localparam integer MAXIMG = 1024;
+    localparam integer PRED_WORD = 'h200 / 4, GO_WORD = 'h1FC / 4;
+    integer OUT_OFF, ndesc, nchunk, c, fd;
+    reg [31:0] desc [0:1023];
+    reg [8*32-1:0] fname;
     reg [31:0] gold [0:MAXIMG-1];
     reg [31:0] lab  [0:MAXIMG-1];
     reg [31:0] gout [0:127];
@@ -41,6 +49,11 @@ module nn_tb;
         if (dut.accel_busy_reg) busy <= busy + 1;
     end
 
+    reg packed_preds;
+    function automatic [31:0] chip_pred(input integer i);
+        chip_pred = packed_preds ? ((dut.dmem.mem[PRED_WORD + i / 8] >> (4 * (i % 8))) & 32'hF)
+                                 : dut.dmem.mem[PRED_WORD + i];
+    endfunction
     function automatic [31:0] shm_word(input integer off);
         shm_word = {dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory[off + 3],
                     dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory[off + 2],
@@ -50,31 +63,47 @@ module nn_tb;
 
     initial begin
         if (!$value$plusargs("NIMG=%d", nimg)) nimg = 360;
-        if (!$value$plusargs("TIMEOUT=%d", tmo)) tmo = 6000 * nimg + 100000;
+        if (!$value$plusargs("NDESC=%d", ndesc)) ndesc = 40;
+        packed_preds = $test$plusargs("PACKED");
+        if (!$value$plusargs("NCHUNK=%d", nchunk)) nchunk = 0;          // 0: all images in nn_shm.mem
+        if (!$value$plusargs("OUT_OFF=%d", OUT_OFF)) OUT_OFF = 'h19C00;
+        if (!$value$plusargs("TIMEOUT=%d", tmo)) tmo = 20000 * nimg + 100000;
         $readmemh("nn_desc.mem", desc);
         $readmemh("nn_golden_pred.mem", gold);
         $readmemh("nn_labels.mem", lab);
         $readmemh("nn_golden_out_last.mem", gout);
         #1 $readmemh("nn_shm.mem", dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory);
-        dut.dmem.mem['h1FC / 4] = 32'd0;              // mailbox: CPU waits until this is 1
+        if (nchunk > 0) $readmemh("nn_chunk_0.mem", dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory);
+        dut.dmem.mem[GO_WORD] = 32'd0;                // mailbox: CPU waits until this is 1
         repeat (4) @(posedge clk); rst = 1'b0;
-        for (i = 0; i < 320; i = i + 1) begin          // descriptors through the CPU-side descriptor port
+        for (i = 0; i < 8 * ndesc; i = i + 1) begin    // descriptors through the CPU-side descriptor port
             @(posedge clk); desc_we <= 1; desc_idx <= i / 8; desc_word_off <= i % 8; desc_wdata <= desc[i];
         end
         @(posedge clk); desc_we <= 0;
-        @(posedge clk); dut.dmem.mem['h1FC / 4] = 32'd1;   // go
+        @(posedge clk); dut.dmem.mem[GO_WORD] = 32'd1;   // go
         fork
-            begin wait (dut.rf.regs[31] == 32'd1); end
+            begin
+                for (c = 1; c < nchunk; c = c + 1) begin    // stream the remaining chunks
+                    wait (dut.dmem.mem[GO_WORD] == 32'd0);
+                    $sformat(fname, "nn_chunk_%0d.mem", c);
+                    $readmemh(fname, dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory);
+                    @(posedge clk); dut.dmem.mem[GO_WORD] = 32'd1;
+                end
+                wait (dut.rf.regs[31] == 32'd1);
+            end
             begin repeat (tmo) @(posedge clk); $display("  [FAIL] TIMEOUT pc=%08h", dbg_pc); bad = bad + 1; end
         join_any
         disable fork;
         repeat (4) @(posedge clk);
+        fd = $fopen("chip_pred.txt", "w");
+        for (i = 0; i < nimg; i = i + 1) $fdisplay(fd, "%0d", chip_pred(i));
+        $fclose(fd);
         for (i = 0; i < nimg; i = i + 1) begin
-            if (dut.dmem.mem[PRED_WORD + i] !== gold[i]) begin
+            if (chip_pred(i) !== gold[i]) begin
                 bad = bad + 1;
-                if (bad <= 5) $display("  [FAIL] image %0d: chip says %0d, reference %0d", i, dut.dmem.mem[PRED_WORD + i], gold[i]);
+                if (bad <= 5) $display("  [FAIL] image %0d: chip says %0d, reference %0d", i, chip_pred(i), gold[i]);
             end
-            if (dut.dmem.mem[PRED_WORD + i] == lab[i]) correct = correct + 1;
+            if (chip_pred(i) == lab[i]) correct = correct + 1;
         end
         for (i = 0; i < 128; i = i + 1)
             if (shm_word(OUT_OFF + 4 * i) !== gout[i]) begin

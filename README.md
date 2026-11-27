@@ -31,6 +31,7 @@ fewer), at 95.8% accuracy vs 96.4%**, a difference of 2 images out of 360
 - [Shared data memory](#shared-data-memory)
 - [CPU instruction set](#cpu-instruction-set)
 - [Digit recognition, end to end](#digit-recognition-end-to-end)
+- [Fashion-MNIST: which tiles should go 2:4?](#fashion-mnist-which-tiles-should-go-24)
 - [Performance](#performance)
 - [Area and timing](#area-and-timing)
 - [Known limits](#known-limits)
@@ -136,6 +137,7 @@ RV32I ALU + branches vs reference (argmax + 50 random)     ok (PASS)
   neg. control: branch funct3 ignored (all BEQ)            ok (FAIL)
 digits MLP on chip, 16 images bit-exact vs reference       ok (PASS)
   neg. control: digits MLP with ReLU disabled              ok (FAIL)
+Fashion-MNIST on chip, 16 images bit-exact vs reference    ok (PASS)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
 ```
 
@@ -373,6 +375,84 @@ The digits data is the UCI "Optical Recognition of Handwritten Digits" set
 (Alpaydin & Kaynak, CC BY 4.0), the 8×8 copy that ships with scikit-learn,
 stored in `compiler/digits.npz`.
 
+## Fashion-MNIST: which tiles should go 2:4?
+
+A harder task, and a better question: which tiles should the compiler make 2:4?
+
+- **Network:** 196 → 32 → 10 MLP on Fashion-MNIST, downscaled to 14×14 with 16
+  grey levels. That gives 108 weight tiles: 4 × 25 in layer 1 (inputs padded to
+  200), plus 2 × 4 in layer 2.
+- **Chip side:** each batch of 8 images is 108 jobs. The test images don't all
+  fit in the 128 KB shared memory, so they're streamed in chunks through the
+  same "go" mailbox. The CPU packs the 8 predictions of a batch into one word
+  with `SLL`/`OR`.
+- **Two policies, for a given number of 2:4 tiles:**
+  - **magnitude** (as for digits): the tiles whose best 2:4 pattern keeps the
+    most weight go first;
+  - **accuracy-aware**: repeatedly add the tile whose 2:4 mask raises loss the
+    least on a held-out validation set (5,000 training images, never the test
+    set).
+- **Method:** each point is measured with and without the same 10-epoch
+  fine-tune, over 5 training seeds, on all 10,000 test images.
+
+`python3 compiler/fashion/train_fashion.py` (int8 test accuracy, mean ± sd over
+5 seeds; cycles PREDICTED from per-job cost):
+
+| 2:4 tiles | cycles / image | magnitude, fine-tuned | accuracy-aware, fine-tuned | magnitude, **no** fine-tune | accuracy-aware, **no** fine-tune |
+|---|---|---|---|---|---|
+| 0/108 | 12,015 | 86.78 ± 0.41% | 86.78 ± 0.41% | 86.52 ± 0.41% | 86.52 ± 0.41% |
+| 27/108 | 11,286 | 86.69 ± 0.16% | 86.74 ± 0.32% | 79.57 ± 3.19% | **86.75 ± 0.12%** |
+| 54/108 | 10,557 | 86.55 ± 0.30% | 86.76 ± 0.45% | 74.08 ± 3.44% | **86.26 ± 0.18%** |
+| 81/108 | 9,828 | 86.52 ± 0.35% | 86.87 ± 0.27% | 72.05 ± 5.15% | **85.13 ± 0.27%** |
+| 108/108 | 9,099 | 86.36 ± 0.38% | 86.36 ± 0.38% | 66.44 ± 5.07% | 66.44 ± 5.07% |
+
+`sh scripts/run_fashion_sweep.sh`: the seed-0 models on the simulated chip, with
+960 test images (96 per class) streamed in 8 chunks:
+
+| model | 2:4 tiles | accuracy (960) | cycles / image | chip = reference |
+|---|---|---|---|---|
+| dense | 0/108 | 84.58% | 12,174 | 960/960 |
+| magnitude, fine-tuned | 54/108 | 84.69% | 10,710 | 960/960 |
+| accuracy-aware, fine-tuned | 81/108 | 84.27% | 9,977 | 960/960 |
+| all 2:4, fine-tuned | 108/108 | 84.69% | 9,245 | 960/960 |
+| magnitude, **no** fine-tune | 81/108 | 75.73% | 9,977 | 960/960 |
+| accuracy-aware, **no** fine-tune | 81/108 | **83.12%** | 9,977 | 960/960 |
+
+What it shows:
+
+- **With fine-tuning, 2:4 is nearly free here too.** The whole range is within
+  about 0.4 points, about one standard deviation, while cycles drop 1.32×
+  (12,174 → 9,245 measured).
+- **Without fine-tuning, the tile choice decides everything.** At 75% of tiles
+  2:4, accuracy-aware selection keeps 85.1 ± 0.3% against 72.1 ± 5.2% for
+  magnitude: 13 points better, and much steadier across seeds. On the chip, at
+  the same 9,977 cycles per image, it scores 83.1% against 75.7%. That's what
+  you need to deploy a sparse model without retraining, when no training data
+  or compute is available.
+- **Why it wins: the output layer is sensitive.** Accuracy-aware selection
+  leaves layer 2 almost entirely dense and sparsifies layer 1 instead.
+  Magnitude sparsifies most of layer 2. Across all 5 seeds, only 0–2 of the 8
+  layer-2 tiles are among the accuracy-aware policy's first 81, against 7–8
+  for magnitude.
+- The chip matches the bit-exact reference on all 5,760 predictions (6 models
+  × 960). Measured accelerator cycles agree with the per-job prediction to
+  within 0.2%.
+
+Limits:
+- The 960-image chip subset scores about 2 points below the full 10,000-image
+  test set for every model alike; that's sampling noise, so compare chip rows
+  with each other.
+- Results are from one dataset, one network size and greedy selection (not
+  optimal).
+- There's still no bias and no Fmax.
+
+`python3 compiler/fashion/report_fashion.py` draws all of this, plus a gallery of
+test images labelled with the simulated chip's own answers and the chip's
+confusion matrix. Shirt, T-shirt, pullover and coat are the common mix-ups.
+The data comes from `python3 compiler/fashion/fetch_fashion.py`, which
+downloads it from Zalando's GitHub repository (MIT License) and checks the
+published MD5s; the data isn't committed.
+
 ## Performance
 
 Cycle counts from `accelerator_top_tb`, one 8×8 tile:
@@ -450,6 +530,10 @@ sh scripts/run_nn.sh                      # digit classifier, 360 images on the 
 sh scripts/run_nn_sweep.sh                # accuracy vs cycles for every model (a few min)
 python3 compiler/train.py                 # retrain + re-partition (needs numpy)
 python3 compiler/report.py                # what the network learned -> results/nn_report.html (needs numpy)
+python3 compiler/fashion/fetch_fashion.py # Fashion-MNIST: download + check MD5 + 14x14 (needs numpy)
+python3 compiler/fashion/train_fashion.py # 2 policies x 5 seeds (~5 min; needs numpy)
+sh scripts/run_fashion_sweep.sh           # 6 models x 960 images on the chip (~20-30 min)
+python3 compiler/fashion/report_fashion.py   # -> results/fashion_report.html
 ```
 
 ## Repository layout
@@ -462,6 +546,7 @@ scripts/              run_all.sh, runners, program/data generators, synthesis
 scripts/history/      patch scripts that introduced past fixes (already applied)
 mem files/            program and data images
 compiler/             train.py, nncompile.py, models/ (trained + partitioned), digits.npz
+compiler/fashion/     Fashion-MNIST: fetch, train (two tile policies), fcompile, report
 docs/                 design notes, ISA docs, decision records (see docs/README.md)
 legacy/               retired RTL, old flow scripts, early SVA files
 ```
@@ -473,8 +558,9 @@ legacy/               retired RTL, old flow scripts, early SVA files
    and ~~the RV32I ALU and branches on the CPU~~ (done).
 2. ~~A small compiler that chooses dense or 2:4 per tile and emits descriptors
    and the RISC-V program; digit recognition on NeuroCore with accuracy against
-   cycles~~ (done). Next: a harder dataset or larger network, biases, and an
-   accuracy-aware tile choice.
+   cycles~~ (done). ~~A harder dataset and an accuracy-aware tile choice~~ (done:
+   Fashion-MNIST). Next: biases, a larger network, and a joint search over tile
+   choice and fine-tune budget.
 3. Optional: descriptor chaining (one `START` per layer), the systolic array
    from [tpu_research](https://github.com/SandyGowda-op/tpu_research) as the
    dense engine, and an FPGA demo.

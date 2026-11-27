@@ -13,3 +13,6 @@ __pycache__/
 *:Zone.Identifier
 *.pre_*
 .DS_Store
+
+# Fashion-MNIST download + 14x14 version (recreated by compiler/fashion/fetch_fashion.py)
+compiler/fashion/data/
