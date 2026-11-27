@@ -75,6 +75,17 @@ sh scripts/run_tb.sh accelerator_top_tb >/dev/null 2>&1
 r=$(grep -q "RESEARCH RUN : PASS" results/accelerator_top_tb.log && echo PASS || echo FAIL)
 check "accelerator_top_tb (sparse, dense, equivalence)" PASS "$r"
 
+# 5b. result write-back + layer chaining (FLAG_WRITEBACK), 5 seeds, and its negative control
+n=0
+for sd in 1 2 3 4 5; do
+  sh scripts/run_tb.sh writeback_tb +SEED=$sd >/dev/null 2>&1
+  grep -q "WRITEBACK: PASS" results/writeback_tb.log && n=$((n+1))
+done
+check "write-back + chaining, dense and sparse ($n/5 seeds)" PASS "$([ "$n" = 5 ] && echo PASS || echo FAIL)"
+DEFS="-DNO_WRITEBACK" sh scripts/run_tb.sh writeback_tb >/dev/null 2>&1
+r=$(grep -q "WRITEBACK: PASS" results/writeback_tb.log && echo PASS || echo FAIL)
+check "  neg. control: write-back disabled" FAIL "$r"
+
 # 6. random-matrix sweep through the full system
 if [ "$SEEDS" -gt 0 ]; then
   sh scripts/run_random_sweep.sh "$SEEDS" >/dev/null 2>&1

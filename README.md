@@ -18,8 +18,9 @@ it trusts the descriptor, which keeps the control logic small.
 - [The custom instructions](#the-custom-instructions)
 - [CPU–accelerator coupling hazards](#cpuaccelerator-coupling-hazards)
 - [Verification results](#verification-results)
+- [Result write-back and layer chaining](#result-write-back-and-layer-chaining)
 - [Performance](#performance)
-- [Area](#area)
+- [Area and timing](#area-and-timing)
 - [Known limits](#known-limits)
 - [Run it](#run-it)
 - [Repository layout](#repository-layout)
@@ -104,6 +105,8 @@ multijob (32 1)                                            ok (PASS)
 multijob (64 7 +IDENT)                                     ok (PASS)
 riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycles 3209)
 accelerator_top_tb (sparse, dense, equivalence)            ok (PASS)
+write-back + chaining, dense and sparse (5/5 seeds)        ok (PASS)
+  neg. control: write-back disabled                        ok (FAIL)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
 ```
 
@@ -126,6 +129,28 @@ What the system-level tests do:
 "Verified" here means directed tests, negative controls and randomised tests,
 not a formal proof. `verification/stale/` holds older unit testbenches that no
 longer match the RTL (see `STALE.md`).
+
+## Result write-back and layer chaining
+
+Setting `flags[6]` (`FLAG_WRITEBACK`) in a descriptor makes the accelerator copy
+its 8×8 result into its own memory at `dst_addr` when the job ends: row-major,
+`strideC` bytes per row, low 32 bits of each 64-bit accumulator, one word per
+cycle. The next descriptor can then point `srcB` at that address and use the
+result as an operand, so two matrix layers run back to back without the CPU
+reading or rewriting the intermediate result.
+
+`writeback_tb` checks this for both paths and 5 random seeds:
+
+| Check | Dense | Sparse 2:4 |
+|---|---|---|
+| without the flag, `dst` stays untouched | 64/64 | 64/64 |
+| with the flag, `dst` holds C0 | 64/64 | 64/64 |
+| chained job C1 = A1 × C0 (C0 read back from memory) | 64/64 | 64/64 |
+| cost of write-back | +63 cycles (827 → 890) | +63 cycles (610 → 673) |
+
+With write-back compiled out (`-DNO_WRITEBACK`) the `dst` and chaining checks
+fail, as they should. Jobs without the flag are unchanged: the full CPU test
+program still takes 3209 cycles.
 
 ## Performance
 
@@ -172,8 +197,11 @@ Reproduce: `sh scripts/synth_nangate.sh accelerator_top 10`,
 
 ## Known limits
 
-- One 8×8 tile per descriptor; no accumulation across K tiles, and results are
-  not written back to `dst_addr` (the CPU reads them with `FMAC_READ`).
+- One 8×8 tile per descriptor; no accumulation across K tiles.
+- Write-back goes to the accelerator's own memory (dense and sparse jobs each
+  write into their own subsystem's memory). The CPU still reads results with
+  `FMAC_READ`; a data window shared by CPU and accelerator is next.
+- Write-back stores the low 32 bits of each result (no saturation yet).
 - Each subsystem has a private, read-only behavioural memory model (not
   synthesisable; black-boxed in synthesis).
 - CPU instruction subset: `ADD`, `ADDI`, `LUI`, `LW`, `SW`, `BEQ` + custom ops.
@@ -213,9 +241,10 @@ legacy/               retired RTL, old flow scripts, early SVA files
 
 ## Roadmap
 
-1. Make the accelerator usable as a small NPU: write results to `dst_addr`,
+1. Make the accelerator usable as a small NPU: ~~write results to `dst_addr`~~
+   (done, accelerator-internal memory), a CPU-visible shared data window,
    K-tile accumulation (`FLAG_ACCUMULATE`), fused ReLU (`FLAG_RELU_ENABLE`),
-   a data window shared by CPU and accelerator, and `SUB`/`SLT`/`BLT`/shifts
+   and `SUB`/`SLT`/`BLT`/shifts
    on the CPU.
 2. A small compiler that takes a trained network, chooses dense or 2:4 per
    tile, and emits descriptors and the RISC-V program; then digit recognition
