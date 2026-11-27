@@ -158,7 +158,7 @@ module riscv_pipeline_tb;
         //        idx  srcA        srcB        meta        dst         rows   cols   k      sA     sB     sC     bpe   flags
         load_descriptor(0, 32'h1000_0000, 32'h1000_0100, 32'h1000_0200, 32'h1000_0300,
                         16'd8, 16'd8, 16'd8, 16'd32, 16'd32, 16'd32, 8'd4, 8'b0000_0001); // sparse
-        load_descriptor(1, 32'h1000_0000, 32'h1000_0100, 32'h0000_0000, 32'h1000_0200,
+        load_descriptor(1, 32'h1001_0000, 32'h1001_0100, 32'h0000_0000, 32'h1001_0200,   // dense data at +0x1_0000 (shared memory)
                         16'd8, 16'd8, 16'd8, 16'd32, 16'd32, 16'd32, 8'd4, 8'b0000_0000); // dense
         $display("  descriptors loaded at cycle %0d (program still in NOP preamble)", cyc);
 

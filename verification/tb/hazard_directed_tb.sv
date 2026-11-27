@@ -88,7 +88,7 @@ module hazard_directed_tb;
         // 0 sparse, 1 dense (same as riscv_pipeline_tb), 2 = INVALID (rows = 0)
         load_descriptor(0, 32'h1000_0000, 32'h1000_0100, 32'h1000_0200, 32'h1000_0300,
                         16'd8, 16'd8, 16'd8, 16'd32, 16'd32, 16'd32, 8'd4, 8'b0000_0001);
-        load_descriptor(1, 32'h1000_0000, 32'h1000_0100, 32'h0000_0000, 32'h1000_0200,
+        load_descriptor(1, 32'h1001_0000, 32'h1001_0100, 32'h0000_0000, 32'h1001_0200,   // dense data at +0x1_0000 (shared memory)
                         16'd8, 16'd8, 16'd8, 16'd32, 16'd32, 16'd32, 8'd4, 8'b0000_0000);
         load_descriptor(2, 32'h1000_0000, 32'h1000_0100, 32'h1000_0200, 32'h1000_0300,
                         16'd0, 16'd8, 16'd8, 16'd32, 16'd32, 16'd32, 8'd4, 8'b0000_0001);

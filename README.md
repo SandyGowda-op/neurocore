@@ -19,6 +19,7 @@ it trusts the descriptor, which keeps the control logic small.
 - [CPU–accelerator coupling hazards](#cpuaccelerator-coupling-hazards)
 - [Verification results](#verification-results)
 - [Result write-back and layer chaining](#result-write-back-and-layer-chaining)
+- [Shared data memory](#shared-data-memory)
 - [Performance](#performance)
 - [Area and timing](#area-and-timing)
 - [Known limits](#known-limits)
@@ -80,6 +81,8 @@ compiled out, which must fail.
 | 7 | Store data not forwarded (stale value written) | forward into EX/MEM store data | T6b | `-DNO_STORE_FWD_FIX` |
 | 8 | Value written 3 instructions earlier read stale from the register file | write-through bypass | T7 | `-DNO_RF_BYPASS` |
 | 9 | A store right behind `START` corrupts the descriptor being fetched | stall stores during `START`/fetch | T6c | `-DNO_DESC_STORE_GUARD` |
+| 10 | CPU `SW` into the shared memory while a job reads its operands | stall `LW`/`SW` to the window while busy | shm haz_sw | `-DNO_SHM_GUARD` |
+| 11 | CPU `LW` of a result before the job has written it | same stall; address not yet known in ID counts as "in the window" | shm haz_lw, haz_lw_known | `-DNO_SHM_GUARD` |
 
 Bugs found by synthesis rather than simulation, all fixed:
 
@@ -107,6 +110,8 @@ riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycle
 accelerator_top_tb (sparse, dense, equivalence)            ok (PASS)
 write-back + chaining, dense and sparse (5/5 seeds)        ok (PASS)
   neg. control: write-back disabled                        ok (FAIL)
+shared-memory window: LW/SW + hazards (5/5 pass)           ok (PASS)
+  neg. control: no window guard (haz_sw/lw/lw_known)       ok (FAIL, 3/3 fail)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
 ```
 
@@ -133,7 +138,7 @@ longer match the RTL (see `STALE.md`).
 ## Result write-back and layer chaining
 
 Setting `flags[6]` (`FLAG_WRITEBACK`) in a descriptor makes the accelerator copy
-its 8×8 result into its own memory at `dst_addr` when the job ends: row-major,
+its 8×8 result into the shared data memory at `dst_addr` when the job ends: row-major,
 `strideC` bytes per row, low 32 bits of each 64-bit accumulator, one word per
 cycle. The next descriptor can then point `srcB` at that address and use the
 result as an operand, so two matrix layers run back to back without the CPU
@@ -151,6 +156,41 @@ reading or rewriting the intermediate result.
 With write-back compiled out (`-DNO_WRITEBACK`) the `dst` and chaining checks
 fail, as they should. Jobs without the flag are unchanged: the full CPU test
 program still takes 3209 cycles.
+
+## Shared data memory
+
+The dense and sparse engines share one 128 KB data memory, and the CPU reaches
+it with ordinary `LW`/`SW`:
+
+| Address | Contents |
+|---|---|
+| `0x1000_0000` – `0x1000_FFFF` | sparse-job data image (operands, metadata, results) |
+| `0x1001_0000` – `0x1001_FFFF` | dense-job data image |
+| `0x2000` – `0x2FFF` | descriptor table (CPU `SW` only) |
+| everything else | CPU's private data memory |
+
+Only one job runs at a time, so the two engines take turns on one memory port.
+While a job is running, the CPU's loads and stores to the window stall until it
+finishes. If a load or store's base register comes from the instruction just
+before it, the address isn't known yet, so it also stalls while a job is running.
+Moving everything into one memory changed no cycle count: the CPU program is
+still 3209 cycles, and the `accelerator_top_tb` numbers are identical.
+
+`shm_tb` (sparse 8×8 job, 64 results):
+
+| Test | What it checks | Result |
+|---|---|---|
+| read_fmac | read all results with `FMAC_READ` (2 instructions each) | 64/64, 741 cycles |
+| read_lw | job with write-back, read all results with one `LW` each | 64/64, 750 cycles |
+| haz_sw | `SW` into operand A right behind `START` | result correct; store lands after the job |
+| haz_lw | `LW` of C[0], C[1] right behind `START`, base register just written | correct values |
+| haz_lw_known | same, base register set long before | correct values |
+
+Without the guard (`-DNO_SHM_GUARD`) the three hazard tests fail, and so does
+read_lw: it reads before the results exist. Reading through `LW` takes half the
+instructions of `FMAC_READ`, but the 63-cycle write-back uses up that saving, so
+for one tile the two paths are about even. The `LW` path pays off once results
+stay in memory for the next layer or the CPU only needs some of them.
 
 ## Performance
 
@@ -198,12 +238,11 @@ Reproduce: `sh scripts/synth_nangate.sh accelerator_top 10`,
 ## Known limits
 
 - One 8×8 tile per descriptor; no accumulation across K tiles.
-- Write-back goes to the accelerator's own memory (dense and sparse jobs each
-  write into their own subsystem's memory). The CPU still reads results with
-  `FMAC_READ`; a data window shared by CPU and accelerator is next.
+- The CPU can't touch the shared memory while a job is running (it stalls);
+  there is no double buffering yet.
 - Write-back stores the low 32 bits of each result (no saturation yet).
-- Each subsystem has a private, read-only behavioural memory model (not
-  synthesisable; black-boxed in synthesis).
+- The shared data memory is a behavioural model (not synthesisable;
+  black-boxed in synthesis).
 - CPU instruction subset: `ADD`, `ADDI`, `LUI`, `LW`, `SW`, `BEQ` + custom ops.
   No multiply, `SUB`, `SLT` or shifts.
 - In Icarus the sparse result is read through a hierarchical reference (an
@@ -230,7 +269,7 @@ sh scripts/synth_nangate.sh accelerator_top 10             # area + timing
 
 ```
 src/                  RTL (CPU + accelerator); riscv_pipeline.v is the system top
-verification/tb/      testbenches in the regression
+verification/tb/      testbenches in the regression (shm_tb: shared window)
 verification/stale/   older unit testbenches that no longer match the RTL
 scripts/              run_all.sh, runners, program/data generators, synthesis
 scripts/history/      patch scripts that introduced past fixes (already applied)
@@ -241,9 +280,8 @@ legacy/               retired RTL, old flow scripts, early SVA files
 
 ## Roadmap
 
-1. Make the accelerator usable as a small NPU: ~~write results to `dst_addr`~~
-   (done, accelerator-internal memory), a CPU-visible shared data window,
-   K-tile accumulation (`FLAG_ACCUMULATE`), fused ReLU (`FLAG_RELU_ENABLE`),
+1. Make the accelerator usable as a small NPU: ~~write results to `dst_addr`~~,
+   ~~a CPU-visible shared data window~~ (both done), K-tile accumulation (`FLAG_ACCUMULATE`), fused ReLU (`FLAG_RELU_ENABLE`),
    and `SUB`/`SLT`/`BLT`/shifts
    on the CPU.
 2. A small compiler that takes a trained network, chooses dense or 2:4 per

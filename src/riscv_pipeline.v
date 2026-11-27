@@ -37,6 +37,9 @@ module riscv_pipeline (
     wire        exmem_reg_write;
     wire        exmem_mem_read;
     wire [31:0] dmem_rdata;
+    wire [31:0] mem_rdata;      // load data as seen by WB and branch forwarding (declared early)
+    wire        shm_sel;        // MEM-stage access to the shared accelerator memory window
+    wire [31:0] shm_rdata;
 
     wire [4:0]  memwb_rd;
     wire        memwb_reg_write;
@@ -212,6 +215,10 @@ module riscv_pipeline (
     id_mem_read &&
     (mmul_read_addr == 32'h00001008);
 
+    // ID-stage view of a load/store address (base forwarded from EX/MEM, MEM/WB, RF)
+    wire id_addr_in_shm  = (mmul_read_addr[31:17] == 15'h0800);       // 0x1000_0000-0x1001_FFFF
+    wire id_addr_unknown;   // base register still being produced in EX (assigned after ID/EX below)
+
     // reading_mmul_result (old MMIO poll @ 0x1008) still gates on
     // mmul_result_valid. reading_fmac_result (FMAC_READ) now gates on
     // accel_done_reg instead -- see NEUROCORE INTEGRATION block below --
@@ -237,6 +244,15 @@ module riscv_pipeline (
     // a store behind START must not land while the DFU is still reading the descriptor
     || (id_mem_write && (idex_is_fmac || accel_fetching))
 `endif
+`ifndef NO_SHM_GUARD
+    // shared-memory window: while a job runs (START in EX, or busy until all_done,
+    // which comes after result write-back) a load could read stale results and a
+    // store could change operands the DMA has not fetched yet. Hold the access in
+    // ID. If the base register is still being computed in EX the address is not
+    // known yet, so hold it too (conservative).
+    || ((id_mem_read || id_mem_write) && (accel_busy_reg || idex_is_fmac) &&
+        (id_addr_unknown || id_addr_in_shm))
+`endif
     ;
 
     `ifdef NC_TRACE
@@ -260,7 +276,7 @@ module riscv_pipeline (
     (exmem_mem_read &&
     (exmem_rd != 0) &&
     (exmem_rd == id_rs1))
-    ? dmem_rdata :
+    ? mem_rdata :
 
     (exmem_reg_write &&
      (exmem_rd != 0) &&
@@ -279,7 +295,7 @@ module riscv_pipeline (
     (exmem_mem_read &&
     (exmem_rd != 0) &&
     (exmem_rd == id_rs2))
-    ? dmem_rdata :
+    ? mem_rdata :
 
     (exmem_reg_write &&
      (exmem_rd != 0) &&
@@ -380,6 +396,8 @@ module riscv_pipeline (
         .mem_to_reg_out(idex_mem_to_reg),
         .reg_write_out(idex_reg_write)
     );
+
+    assign id_addr_unknown = idex_reg_write && (idex_rd != 5'd0) && (idex_rd == id_rs1);
 
     wire [31:0] forwarded_rs1; //FORWARDED REGISTER VALUES
     wire [31:0] forwarded_rs2;
@@ -522,10 +540,13 @@ end
     // CPU-authored descriptors: SW to 0x2000..0x2FFF -> descriptor memory
     wire desc_sel = exmem_mem_write && (exmem_alu[31:12] == 20'h00002);
 
+    // Shared accelerator memory window: same addresses the accelerator uses
+    assign shm_sel = (exmem_mem_read || exmem_mem_write) && (exmem_alu[31:17] == 15'h0800);
+
     data_memory dmem (
         .clk(clk),
-        .mem_read(exmem_mem_read & ~mmul_sel),
-        .mem_write(exmem_mem_write & ~mmul_sel & ~desc_sel),
+        .mem_read(exmem_mem_read & ~mmul_sel & ~shm_sel),
+        .mem_write(exmem_mem_write & ~mmul_sel & ~desc_sel & ~shm_sel),
         .addr(exmem_alu),
         .write_data(exmem_rs2),
         .read_data(dmem_rdata)
@@ -656,6 +677,12 @@ end
         .cpu_wdata       (desc_sel ? exmem_rs2       : desc_wdata),
         .desc_fetch_busy (accel_fetching),
 
+        .shm_rd_addr (exmem_alu),
+        .shm_rd_data (shm_rdata),
+        .shm_wr_en   (exmem_mem_write & shm_sel),
+        .shm_wr_addr (exmem_alu),
+        .shm_wr_data (exmem_rs2),
+
         .debug_dense_result_valid (),
         .debug_dense_result_row   (),
         .debug_dense_result_col   (),
@@ -672,7 +699,8 @@ end
         .debug_job_status        ()
     );
 
-    wire [31:0] mem_rdata =
+    assign mem_rdata =
+    shm_sel  ? shm_rdata  :
     mmul_sel ? mmul_rdata :
                dmem_rdata;
     assign dbg_dmem_load = mem_rdata;

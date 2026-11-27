@@ -86,6 +86,14 @@ DEFS="-DNO_WRITEBACK" sh scripts/run_tb.sh writeback_tb >/dev/null 2>&1
 r=$(grep -q "WRITEBACK: PASS" results/writeback_tb.log && echo PASS || echo FAIL)
 check "  neg. control: write-back disabled" FAIL "$r"
 
+# 5c. CPU window onto the shared accelerator memory, and its negative control
+s=$(TAGSUFFIX=_ok sh scripts/run_shm.sh 2>&1)
+n=$(echo "$s" | grep -c "SHM RESULT: PASS")
+check "shared-memory window: LW/SW + hazards ($n/5 pass)" PASS "$([ "$n" = 5 ] && echo PASS || echo FAIL)"
+s=$(TAGSUFFIX=_noguard DEFS="-DNO_SHM_GUARD" sh scripts/run_shm.sh 2>&1)
+n=$(echo "$s" | grep -E "^haz_" | grep -c "FAIL")
+check "  neg. control: no window guard (haz_sw/lw/lw_known)" FAIL "$([ "$n" = 3 ] && echo FAIL || echo PASS)" "$n/3 fail"
+
 # 6. random-matrix sweep through the full system
 if [ "$SEEDS" -gt 0 ]; then
   sh scripts/run_random_sweep.sh "$SEEDS" >/dev/null 2>&1
