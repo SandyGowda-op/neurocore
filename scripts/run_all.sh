@@ -85,6 +85,16 @@ check "write-back + chaining, dense and sparse ($n/5 seeds)" PASS "$([ "$n" = 5 
 DEFS="-DNO_WRITEBACK" sh scripts/run_tb.sh writeback_tb >/dev/null 2>&1
 r=$(grep -q "WRITEBACK: PASS" results/writeback_tb.log && echo PASS || echo FAIL)
 check "  neg. control: write-back disabled" FAIL "$r"
+# 5b'. K-tile accumulation (FLAG_ACCUMULATE: dst += A x B), mixed dense/sparse tiles
+n=0
+for sd in 1 2 3 4 5; do
+  sh scripts/run_tb.sh accumulate_tb +SEED=$sd >/dev/null 2>&1
+  grep -q "ACCUMULATE: PASS" results/accumulate_tb.log && n=$((n+1))
+done
+check "K-tile accumulate, dense+sparse tiles ($n/5 seeds)" PASS "$([ "$n" = 5 ] && echo PASS || echo FAIL)"
+DEFS="-DNO_ACCUMULATE" sh scripts/run_tb.sh accumulate_tb >/dev/null 2>&1
+r=$(grep -q "ACCUMULATE: PASS" results/accumulate_tb.log && echo PASS || echo FAIL)
+check "  neg. control: accumulate disabled" FAIL "$r"
 
 # 5c. CPU window onto the shared accelerator memory, and its negative control
 s=$(TAGSUFFIX=_ok sh scripts/run_shm.sh 2>&1)

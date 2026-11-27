@@ -19,6 +19,7 @@ it trusts the descriptor, which keeps the control logic small.
 - [CPU–accelerator coupling hazards](#cpuaccelerator-coupling-hazards)
 - [Verification results](#verification-results)
 - [Result write-back and layer chaining](#result-write-back-and-layer-chaining)
+- [K-tile accumulation](#k-tile-accumulation)
 - [Shared data memory](#shared-data-memory)
 - [Performance](#performance)
 - [Area and timing](#area-and-timing)
@@ -110,6 +111,8 @@ riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycle
 accelerator_top_tb (sparse, dense, equivalence)            ok (PASS)
 write-back + chaining, dense and sparse (5/5 seeds)        ok (PASS)
   neg. control: write-back disabled                        ok (FAIL)
+K-tile accumulate, dense+sparse tiles (5/5 seeds)          ok (PASS)
+  neg. control: accumulate disabled                        ok (FAIL)
 shared-memory window: LW/SW + hazards (5/5 pass)           ok (PASS)
   neg. control: no window guard (haz_sw/lw/lw_known)       ok (FAIL, 3/3 fail)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
@@ -156,6 +159,33 @@ reading or rewriting the intermediate result.
 With write-back compiled out (`-DNO_WRITEBACK`) the `dst` and chaining checks
 fail, as they should. Jobs without the flag are unchanged: the full CPU test
 program still takes 3209 cycles.
+
+## K-tile accumulation
+
+Setting `flags[4]` (`FLAG_ACCUMULATE`) makes a job add its result into memory:
+`dst += A×B` instead of `dst = A×B`. At write-back the accelerator reads the old
+`dst` word, adds the new result and writes the sum back, all in the same cycle,
+so it costs nothing beyond write-back (which it implies). This lets an
+`8×K` by `K×8` product run as K/8 descriptors that all add into one `dst`. The
+addition happens in memory, not inside an engine, so dense and 2:4 tiles of the
+same output can be mixed: the compiler can pick per tile.
+
+`accumulate_tb` runs one 8×32 by 32×8 product as four K-tiles (dense, 2:4,
+dense, 2:4) into a `dst` that starts with a random full-range 32-bit bias:
+
+| Check (per seed, 5 seeds in the regression, 8 run) | Result |
+|---|---|
+| `dst` after each tile = bias + running sum (mod 2³²) | 64/64 for all 4 tiles |
+| `FMAC_READ` after each tile = that tile's own product | 64/64 for all 4 tiles |
+| first tile sets only `FLAG_ACCUMULATE` (write-back implied) | works |
+| plain write-back afterwards overwrites `dst` | 64/64 |
+| cycles, accumulate vs plain write-back | 674 vs 674 (sparse), 891 dense |
+
+With accumulation compiled out (`-DNO_ACCUMULATE`), `dst` matches in 0/64 for
+every tile while the `FMAC_READ` results stay correct.
+
+Sums are 32 bits and wrap; there is no saturation. `FMAC_READ` returns only the
+last tile's product, so read the accumulated result from `dst` with `LW`.
 
 ## Shared data memory
 
@@ -237,7 +267,9 @@ Reproduce: `sh scripts/synth_nangate.sh accelerator_top 10`,
 
 ## Known limits
 
-- One 8×8 tile per descriptor; no accumulation across K tiles.
+- One 8×8 tile per descriptor. Larger K runs as several descriptors with
+  `FLAG_ACCUMULATE`; larger M/N as more descriptors (no hardware tiling loop yet).
+- Accumulation is 32-bit and wraps (no saturation).
 - The CPU can't touch the shared memory while a job is running (it stalls);
   there is no double buffering yet.
 - Write-back stores the low 32 bits of each result (no saturation yet).
@@ -281,7 +313,7 @@ legacy/               retired RTL, old flow scripts, early SVA files
 ## Roadmap
 
 1. Make the accelerator usable as a small NPU: ~~write results to `dst_addr`~~,
-   ~~a CPU-visible shared data window~~ (both done), K-tile accumulation (`FLAG_ACCUMULATE`), fused ReLU (`FLAG_RELU_ENABLE`),
+   ~~a CPU-visible shared data window~~, ~~K-tile accumulation (`FLAG_ACCUMULATE`)~~ (done), fused ReLU (`FLAG_RELU_ENABLE`),
    and `SUB`/`SLT`/`BLT`/shifts
    on the CPU.
 2. A small compiler that takes a trained network, chooses dense or 2:4 per
