@@ -20,6 +20,7 @@ it trusts the descriptor, which keeps the control logic small.
 - [Verification results](#verification-results)
 - [Result write-back and layer chaining](#result-write-back-and-layer-chaining)
 - [K-tile accumulation](#k-tile-accumulation)
+- [Fused ReLU](#fused-relu)
 - [Shared data memory](#shared-data-memory)
 - [Performance](#performance)
 - [Area and timing](#area-and-timing)
@@ -113,6 +114,8 @@ write-back + chaining, dense and sparse (5/5 seeds)        ok (PASS)
   neg. control: write-back disabled                        ok (FAIL)
 K-tile accumulate, dense+sparse tiles (5/5 seeds)          ok (PASS)
   neg. control: accumulate disabled                        ok (FAIL)
+fused ReLU, single jobs + 4-tile layer (5/5 seeds)         ok (PASS)
+  neg. control: ReLU disabled                              ok (FAIL)
 shared-memory window: LW/SW + hazards (5/5 pass)           ok (PASS)
   neg. control: no window guard (haz_sw/lw/lw_known)       ok (FAIL, 3/3 fail)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
@@ -186,6 +189,29 @@ every tile while the `FMAC_READ` results stay correct.
 
 Sums are 32 bits and wrap; there is no saturation. `FMAC_READ` returns only the
 last tile's product, so read the accumulated result from `dst` with `LW`.
+
+## Fused ReLU
+
+Setting `flags[5]` (`FLAG_RELU_ENABLE`) clamps the stored result at zero:
+`dst = max(value, 0)`, applied at write-back after any accumulation (it implies
+write-back, and costs no cycles). `FMAC_READ` still returns the raw product.
+For a layer split into K-tiles, set `FLAG_ACCUMULATE` on every tile and
+`FLAG_RELU_ENABLE` on the last one only. One fully connected layer, with bias,
+matmul and ReLU, then runs without the CPU touching the data.
+
+`relu_tb` (5 seeds in the regression, 8 run):
+
+| Case | Check | Result |
+|---|---|---|
+| dense job, ReLU flag only | `dst = max(C, 0)`; `FMAC_READ` = raw C | 64/64, 64/64 |
+| 2:4 job, ReLU + write-back | same | 64/64, 64/64 |
+| layer: bias + 4 K-tiles (dense, 2:4, dense, 2:4), ReLU on the last | after tile 2, `dst` is the raw sum (still has negatives) | 64/64 |
+| | after tile 3, `dst = max(bias + sum, 0)` | 64/64 |
+| cycles | ReLU job vs plain write-back | 674 vs 674 |
+
+Every case checks that the expected data really has negative values (about half
+do). With ReLU compiled out (`-DNO_RELU`), exactly the negative elements
+mismatch (e.g. 29 negative → 35/64 match).
 
 ## Shared data memory
 
@@ -313,7 +339,7 @@ legacy/               retired RTL, old flow scripts, early SVA files
 ## Roadmap
 
 1. Make the accelerator usable as a small NPU: ~~write results to `dst_addr`~~,
-   ~~a CPU-visible shared data window~~, ~~K-tile accumulation (`FLAG_ACCUMULATE`)~~ (done), fused ReLU (`FLAG_RELU_ENABLE`),
+   ~~a CPU-visible shared data window~~, ~~K-tile accumulation (`FLAG_ACCUMULATE`)~~, ~~fused ReLU (`FLAG_RELU_ENABLE`)~~ (done),
    and `SUB`/`SLT`/`BLT`/shifts
    on the CPU.
 2. A small compiler that takes a trained network, chooses dense or 2:4 per

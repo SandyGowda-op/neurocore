@@ -95,6 +95,16 @@ check "K-tile accumulate, dense+sparse tiles ($n/5 seeds)" PASS "$([ "$n" = 5 ] 
 DEFS="-DNO_ACCUMULATE" sh scripts/run_tb.sh accumulate_tb >/dev/null 2>&1
 r=$(grep -q "ACCUMULATE: PASS" results/accumulate_tb.log && echo PASS || echo FAIL)
 check "  neg. control: accumulate disabled" FAIL "$r"
+# 5b''. fused ReLU at write-back (FLAG_RELU_ENABLE), single jobs and a 4-tile layer
+n=0
+for sd in 1 2 3 4 5; do
+  sh scripts/run_tb.sh relu_tb +SEED=$sd >/dev/null 2>&1
+  grep -q "RELU: PASS" results/relu_tb.log && n=$((n+1))
+done
+check "fused ReLU, single jobs + 4-tile layer ($n/5 seeds)" PASS "$([ "$n" = 5 ] && echo PASS || echo FAIL)"
+DEFS="-DNO_RELU" sh scripts/run_tb.sh relu_tb >/dev/null 2>&1
+r=$(grep -q "RELU: PASS" results/relu_tb.log && echo PASS || echo FAIL)
+check "  neg. control: ReLU disabled" FAIL "$r"
 
 # 5c. CPU window onto the shared accelerator memory, and its negative control
 s=$(TAGSUFFIX=_ok sh scripts/run_shm.sh 2>&1)
