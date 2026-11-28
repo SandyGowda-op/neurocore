@@ -12,3 +12,4 @@ Labels: **MEASURED** = run on the stated commit and tools.
 |---|---|---|
 | 2026-11-27 | [Digit recognition, dense vs 2:4 per tile](2026-11-27-digits-sparsity.md) | All tiles 2:4: 1.31× fewer cycles per image (4,573 → 3,488), 95.8% vs 96.4% accuracy, chip bit-exact on 360/360 at every point |
 | 2026-11-28 | [Fashion-MNIST: which tiles should go 2:4?](2026-11-28-fashion-tile-policy.md) | Without retraining, accuracy-aware tile choice keeps 85.1 ± 0.3% vs 72.1 ± 5.2% for magnitude at 75% 2:4 tiles (5 seeds); on chip 83.1% vs 75.7% at the same cycles; 5,760/5,760 bit-exact |
+| 2026-11-28 | [Where a job's cycles go; DMA at one beat per cycle](2026-11-28-dma-one-beat-per-cycle.md) | Scratchpad took a 64-bit beat every 3 cycles; even/odd bank halves fix it: jobs 891/674 → 771/570, digits 1.31× → 1.34× (3,973 → 2,968 cycles/image), all bit-exact |

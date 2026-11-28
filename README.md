@@ -503,6 +503,7 @@ remains is the 2:4 compute start-up (69 cycles) and the fact that jobs don't
 overlap: fetch, DMA and write-back still run one after another around the
 compute. An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
+Write-up: [results log, 2026-11-28 DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md).
 
 ## Area and timing
 
