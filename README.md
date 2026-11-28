@@ -16,7 +16,7 @@ it trusts the descriptor, which keeps the control logic small.
 **Headline result:** a small digit classifier runs end to end on the simulated
 chip. A Python compiler chooses dense or 2:4 per 8×8 weight tile, and the
 result is checked bit-exact against a reference model on all 360 test images.
-With every tile 2:4 it takes **2,968 cycles per image instead of 3,973 (1.34×
+With every tile 2:4 it takes **2,638 cycles per image instead of 3,973 (1.51×
 fewer), at 95.8% accuracy vs 96.4%**, a difference of 2 images out of 360
 ([details](#digit-recognition-end-to-end), [results log](docs/results/)).
 
@@ -122,7 +122,7 @@ T6 CPU-authored descriptors (7/7 pass)                     ok (PASS)
   neg. control: no store guard (t6c1/2/4/5)                ok (FAIL, 4/4 fail)
 multijob (32 1)                                            ok (PASS)
 multijob (64 7 +IDENT)                                     ok (PASS)
-riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycles 2761)
+riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycles 2629)
 accelerator_top_tb (sparse, dense, equivalence)            ok (PASS)
 write-back + chaining, dense and sparse (5/5 seeds)        ok (PASS)
   neg. control: write-back disabled                        ok (FAIL)
@@ -177,7 +177,7 @@ reading or rewriting the intermediate result.
 | without the flag, `dst` stays untouched | 64/64 | 64/64 |
 | with the flag, `dst` holds C0 | 64/64 | 64/64 |
 | chained job C1 = A1 × C0 (C0 read back from memory) | 64/64 | 64/64 |
-| cost of write-back | +63 cycles (707 → 770) | +63 cycles (506 → 569) |
+| cost of write-back | +63 cycles (707 → 770) | +63 cycles (440 → 503) |
 
 With write-back compiled out (`-DNO_WRITEBACK`) the `dst` and chaining checks
 fail, as they should. Jobs without the flag are unchanged by it.
@@ -201,7 +201,7 @@ dense, 2:4) into a `dst` that starts with a random full-range 32-bit bias:
 | `FMAC_READ` after each tile = that tile's own product | 64/64 for all 4 tiles |
 | first tile sets only `FLAG_ACCUMULATE` (write-back implied) | works |
 | plain write-back afterwards overwrites `dst` | 64/64 |
-| cycles, accumulate vs plain write-back | 570 vs 570 (sparse), 771 dense |
+| cycles, accumulate vs plain write-back | 504 vs 504 (sparse), 771 dense |
 
 With accumulation compiled out (`-DNO_ACCUMULATE`), `dst` matches in 0/64 for
 every tile while the `FMAC_READ` results stay correct.
@@ -226,7 +226,7 @@ matmul and ReLU, then runs without the CPU touching the data.
 | 2:4 job, ReLU + write-back | same | 64/64, 64/64 |
 | layer: bias + 4 K-tiles (dense, 2:4, dense, 2:4), ReLU on the last | after tile 2, `dst` is the raw sum (still has negatives) | 64/64 |
 | | after tile 3, `dst = max(bias + sum, 0)` | 64/64 |
-| cycles | ReLU job vs plain write-back | 570 vs 570 |
+| cycles | ReLU job vs plain write-back | 504 vs 504 |
 
 Every case checks that the expected data really has negative values (about half
 do). With ReLU compiled out (`-DNO_RELU`), exactly the negative elements
@@ -255,8 +255,8 @@ the `accelerator_top_tb` numbers stayed exactly the same.
 
 | Test | What it checks | Result |
 |---|---|---|
-| read_fmac | read all results with `FMAC_READ` (2 instructions each) | 64/64, 637 cycles |
-| read_lw | job with write-back, read all results with one `LW` each | 64/64, 646 cycles |
+| read_fmac | read all results with `FMAC_READ` (2 instructions each) | 64/64, 571 cycles |
+| read_lw | job with write-back, read all results with one `LW` each | 64/64, 580 cycles |
 | haz_sw | `SW` into operand A right behind `START` | result correct; store lands after the job |
 | haz_lw | `LW` of C[0], C[1] right behind `START`, base register just written | correct values |
 | haz_lw_known | same, base register set long before | correct values |
@@ -335,20 +335,20 @@ on the simulated chip.
 | τ | 2:4 tiles | accuracy | cycles / image | chip = reference |
 |---|---|---|---|---|
 | (dense) | 0/40 | 96.39% | 3,973 | 360/360 |
-| 0.95 | 1/40 | 96.39% | 3,948 | 360/360 |
-| 0.92 | 2/40 | 95.83% | 3,923 | 360/360 |
-| 0.90 | 9/40 | 95.83% | 3,747 | 360/360 |
-| 0.88 | 15/40 | 96.39% | 3,596 | 360/360 |
-| 0.85 | 29/40 | 95.83% | 3,244 | 360/360 |
-| 0.80 | 38/40 | 95.83% | 3,018 | 360/360 |
-| 0 (all 2:4) | 40/40 | 95.83% | 2,968 | 360/360 |
+| 0.95 | 1/40 | 96.39% | 3,940 | 360/360 |
+| 0.92 | 2/40 | 95.83% | 3,906 | 360/360 |
+| 0.90 | 9/40 | 95.83% | 3,673 | 360/360 |
+| 0.88 | 15/40 | 96.39% | 3,472 | 360/360 |
+| 0.85 | 29/40 | 95.83% | 3,005 | 360/360 |
+| 0.80 | 38/40 | 95.83% | 2,705 | 360/360 |
+| 0 (all 2:4) | 40/40 | 95.83% | 2,638 | 360/360 |
 
-- **Cycles:** making every tile 2:4 cuts cycles per image by 1.34×. The
+- **Cycles:** making every tile 2:4 cuts cycles per image by 1.51×. The
   accelerator is busy 96–97% of the time; the rest is the CPU's argmax and
   descriptor patching. Measured accelerator cycles match a prediction from
-  per-job costs (771 dense, 570 sparse) to within 0.2%. (These are the numbers
-  for the current hardware; the original run at commit `45083ee`, before the
-  scratchpad change described under Performance, measured 4,573 → 3,488, 1.31×.)
+  per-job costs (771 dense, 504 sparse) exactly. (These are the numbers for the
+  current hardware; the original run at commit `45083ee`, before the two
+  changes described under Performance, measured 4,573 → 3,488, 1.31×.)
 - **Accuracy:** it stays between 95.8% and 96.4%, which is 345 to 347 of 360
   images, so the differences are within noise for a test set this size.
   Fine-tuning is what makes this work: with every tile forced to 2:4 and *no*
@@ -402,10 +402,10 @@ A harder task, and a better question: which tiles should the compiler make 2:4?
 | 2:4 tiles | cycles / image | magnitude, fine-tuned | accuracy-aware, fine-tuned | magnitude, **no** fine-tune | accuracy-aware, **no** fine-tune |
 |---|---|---|---|---|---|
 | 0/108 | 10,409 | 86.78 ± 0.41% | 86.78 ± 0.41% | 86.52 ± 0.41% | 86.52 ± 0.41% |
-| 27/108 | 9,730 | 86.69 ± 0.16% | 86.74 ± 0.32% | 79.57 ± 3.19% | **86.75 ± 0.12%** |
-| 54/108 | 9,052 | 86.55 ± 0.30% | 86.76 ± 0.45% | 74.08 ± 3.44% | **86.26 ± 0.18%** |
-| 81/108 | 8,373 | 86.52 ± 0.35% | 86.87 ± 0.27% | 72.05 ± 5.15% | **85.13 ± 0.27%** |
-| 108/108 | 7,695 | 86.36 ± 0.38% | 86.36 ± 0.38% | 66.44 ± 5.07% | 66.44 ± 5.07% |
+| 27/108 | 9,507 | 86.69 ± 0.16% | 86.74 ± 0.32% | 79.57 ± 3.19% | **86.75 ± 0.12%** |
+| 54/108 | 8,606 | 86.55 ± 0.30% | 86.76 ± 0.45% | 74.08 ± 3.44% | **86.26 ± 0.18%** |
+| 81/108 | 7,705 | 86.52 ± 0.35% | 86.87 ± 0.27% | 72.05 ± 5.15% | **85.13 ± 0.27%** |
+| 108/108 | 6,804 | 86.36 ± 0.38% | 86.36 ± 0.38% | 66.44 ± 5.07% | 66.44 ± 5.07% |
 
 `sh scripts/run_fashion_sweep.sh`: the seed-0 models on the simulated chip, with
 960 test images (96 per class) streamed in 8 chunks:
@@ -413,21 +413,21 @@ A harder task, and a better question: which tiles should the compiler make 2:4?
 | model | 2:4 tiles | accuracy (960) | cycles / image | chip = reference |
 |---|---|---|---|---|
 | dense | 0/108 | 84.58% | 10,554 | 960/960 |
-| magnitude, fine-tuned | 54/108 | 84.69% | 9,198 | 960/960 |
-| accuracy-aware, fine-tuned | 81/108 | 84.27% | 8,519 | 960/960 |
-| all 2:4, fine-tuned | 108/108 | 84.69% | 7,841 | 960/960 |
-| magnitude, **no** fine-tune | 81/108 | 75.73% | 8,519 | 960/960 |
-| accuracy-aware, **no** fine-tune | 81/108 | **83.12%** | 8,519 | 960/960 |
+| magnitude, fine-tuned | 54/108 | 84.69% | 8,752 | 960/960 |
+| accuracy-aware, fine-tuned | 81/108 | 84.27% | 7,851 | 960/960 |
+| all 2:4, fine-tuned | 108/108 | 84.69% | 6,950 | 960/960 |
+| magnitude, **no** fine-tune | 81/108 | 75.73% | 7,851 | 960/960 |
+| accuracy-aware, **no** fine-tune | 81/108 | **83.12%** | 7,851 | 960/960 |
 
 What it shows:
 
 - **With fine-tuning, 2:4 is nearly free here too.** The whole range is within
-  about 0.4 points, about one standard deviation, while cycles drop 1.35×
-  (10,554 → 7,841 measured).
+  about 0.4 points, about one standard deviation, while cycles drop 1.52×
+  (10,554 → 6,950 measured).
 - **Without fine-tuning, the tile choice decides everything.** At 75% of tiles
   2:4, accuracy-aware selection keeps 85.1 ± 0.3% against 72.1 ± 5.2% for
   magnitude: 13 points better, and much steadier across seeds. On the chip, at
-  the same 8,519 cycles per image, it scores 83.1% against 75.7%. That's what
+  the same 7,851 cycles per image, it scores 83.1% against 75.7%. That's what
   you need to deploy a sparse model without retraining, when no training data
   or compute is available.
 - **Why it wins: the output layer is sensitive.** Accuracy-aware selection
@@ -465,7 +465,7 @@ Cycle counts from `accelerator_top_tb`, one 8×8 tile, no write-back:
 |---|---|---|---|
 | MACs | 512 | 256 | 2.0× |
 | Compute phase | 580 cycles | 322 cycles | 1.80× |
-| Whole job (fetch → done) | 706 cycles | 506 cycles | 1.40× |
+| Whole job (fetch → done) | 706 cycles | 440 cycles | 1.60× |
 | Bytes moved | 512 B | 448 B (incl. 64 B metadata) | 1.14× |
 
 Where a job's cycles go (`profile_tb`, one job with write-back; every cycle in
@@ -475,10 +475,10 @@ exactly one bucket):
 |---|---|---|---|
 | descriptor fetch + check, dispatch | 27 | 27 | no |
 | DMA into the scratchpads | 94 (64 beats) | 86 (56 beats) | barely |
-| compute start-up | 4 | 69 | no, grows |
+| compute start-up | 4 | 4 | no |
 | compute | 581 | 322 | yes, 1.80× |
 | write-back | 64 | 64 | no |
-| **total** | **771** | **570** | **1.35×** |
+| **total** | **771** | **504** | **1.53×** |
 
 The gap between the 1.80× compute ratio and the whole-job ratio is the work
 that doesn't shrink with sparsity. The profile showed the biggest piece used to
@@ -487,21 +487,29 @@ took a 64-bit beat in two 32-bit writes and accepted only one beat every
 3 cycles. Each scratchpad bank is now split into an even-word and an odd-word
 half, each with the usual two ports, so a beat writes both halves in one cycle
 and the controller accepts one beat every cycle. No third write port is needed.
-That cut the DMA from 214 to 94 cycles (dense) and from 190 to 86 (2:4):
+That cut the DMA from 214 to 94 cycles (dense) and from 190 to 86 (2:4).
 
-| | before | after |
-|---|---|---|
-| dense job / 2:4 job (with write-back) | 891 / 674 | 771 / 570 |
-| per-job 2:4 speedup | 1.32× | 1.35× |
-| `accelerator_top_tb` dense / 2:4 | 826 / 610 | 706 / 506 |
-| CPU test program (`riscv_pipeline_tb`) | 3,209 cycles | 2,761 |
-| digits, cycles per image, dense / all 2:4 | 4,573 / 3,488 | 3,973 / 2,968 |
+The next piece was the 2:4 compute start-up: 69 cycles, against 4 for dense.
+The 2:4 engine computes from its own operand registers, not from the
+scratchpads, and it filled them by reading the scratchpads back one element
+per cycle after the DMA had finished (64 reads for B, plus latency). The
+registers are now filled as the DMA writes the scratchpads, so they're already
+full when the transfer completes and compute starts after 4 cycles, as for dense.
+No storage is added; the same registers are just loaded earlier.
 
-`-DSPAD_SERIAL_WRITE` restores the old path; the regression checks that the DMA
-takes under 2 cycles per beat and that this negative control fails it. What
-remains is the 2:4 compute start-up (69 cycles) and the fact that jobs don't
-overlap: fetch, DMA and write-back still run one after another around the
-compute. An earlier loader/compute optimisation pass (tag `opt-v1`) took the
+| | before | + one-beat DMA | + capture during DMA |
+|---|---|---|---|
+| dense job / 2:4 job (with write-back) | 891 / 674 | 771 / 570 | 771 / 504 |
+| per-job 2:4 speedup | 1.32× | 1.35× | 1.53× |
+| `accelerator_top_tb` dense / 2:4 | 826 / 610 | 706 / 506 | 706 / 440 |
+| CPU test program (`riscv_pipeline_tb`) | 3,209 cycles | 2,761 | 2,629 |
+| digits, cycles per image, dense / all 2:4 | 4,573 / 3,488 | 3,973 / 2,968 | 3,973 / 2,638 |
+
+The regression checks that the DMA takes under 2 cycles per beat and that the
+compute start-up is at most 8 cycles. Two negative controls must fail it:
+`-DSPAD_SERIAL_WRITE` (old scratchpad write) and `-DSPARSE_READBACK` (old 2:4
+operand copy). What remains around the compute is serial: jobs don't overlap,
+so fetch, DMA and write-back still run one after another. An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
 Write-up: [results log, 2026-11-28 DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md).
 
