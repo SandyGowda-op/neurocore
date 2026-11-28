@@ -1,8 +1,7 @@
 # 2026-11-28: double-buffered operands (1B stage 2)
 
-**Status:** VERIFIED-HERE: run in the development environment (Icarus Verilog
-12.0 and 14.0 devel; YoWASP yosys 0.71 with yosys-slang). Not yet re-run on the
-author's machine; when it is, this line becomes MEASURED with the commit hash.
+**Status:** MEASURED on the author's machine (regression 45/45 and 26/26, digits
+sweep, `BUFFER=1` synthesis). **Commit:** `5b50837`; neurocore-accel `b9d8b58`.
 **Follows:** [job queue and background write-back](2026-11-28-job-queue-background-writeback.md),
 which hid the write-back. A job behind another still cost 709 (dense) / 442
 (2:4) cycles, because its descriptor fetch and DMA (about 115–125 cycles)
@@ -78,24 +77,31 @@ earlier write-back has ended (64 cycles after that compute). It equals the
 measured accelerator-busy cycles for digits τ 0.85 and both Fashion models
 above, and the `overlap_tb` pair totals and guard waits.
 
-Digits sweep, accelerator-busy cycles per image, PREDICTED by that model (the
-360-image sweep was not re-run here):
+Digits sweep, `sh scripts/run_nn_sweep.sh`, 360 images, cycles per image
+(CPU included), all 360/360 bit-exact, accuracy unchanged:
 
-| τ | 2:4 tiles | queue only (measured) | double-buffered (predicted) | change |
+| τ | 2:4 tiles | queue only | double-buffered | change |
 |---|---|---|---|---|
-| (dense) | 0/40 | 3,553 | 2,933 | −17.4% |
-| 0.90 | 9/40 | 3,252 | 2,646 | −18.6% |
-| 0.85 | 29/40 | 2,585 | 2,008 | −22.3% |
-| 0 (all 2:4) | 40/40 | 2,218 | 1,657 | −25.3% |
+| (dense) | 0/40 | 3,661 | 3,041 | −16.9% |
+| 0.95 | 1/40 | 3,627 | 3,009 | −17.0% |
+| 0.92 | 2/40 | 3,594 | 2,978 | −17.1% |
+| 0.90 | 9/40 | 3,360 | 2,754 | −18.0% |
+| 0.88 | 15/40 | 3,160 | 2,562 | −18.9% |
+| 0.85 | 29/40 | 2,693 | 2,116 | −21.4% |
+| 0.80 | 38/40 | 2,393 | 1,829 | −23.6% |
+| 0 (all 2:4) | 40/40 | 2,326 | 1,765 | −24.1% |
 
-Dense ÷ all-2:4 on accelerator-busy cycles: 1.60× → 1.77×.
+Dense ÷ all-2:4: 1.57× → 1.72×. (The model had predicted 1.77× on
+accelerator-busy cycles alone; the CPU's argmax and descriptor patching are
+the same in both, so the ratio of totals is lower.)
 
 **Area** (yosys-slang + Nangate45, unbuffered, same script as before):
 234,831 → 302,656 µm² (+67,825, +28.9%). Dense banks A and B 22.2k → 43.8k
 each; 2:4 datapath wrapper 30.9k → about 53k (second register set and mux);
 scheduler and sequencers about +2k. Estimated beforehand: +40–60k. A first
 version that kept two full tile requests in the dense scheduler was 4k larger.
-Timing not re-run (no STA here).
+With `BUFFER=1` (author's machine): 245,478 → 306,364 µm² (+24.8%); worst
+slack +5.465 ns at 10 ns (was +5.463), ≈220 MHz pre-layout: no timing cost.
 
 ## Verification
 
@@ -121,7 +127,7 @@ bit-exact, and `profile_tb` (re-bucketed for the two stages).
 - The result arrays are single copies; correctness of the overlap with the
   write-back rests on both being row-major with the write-back one element per
   cycle (asserted, not proven).
-- No multi-tile descriptors in the dense path; no timing number yet.
+- No multi-tile descriptors in the dense path; timing is pre-layout only.
 
 ## Reproduce
 

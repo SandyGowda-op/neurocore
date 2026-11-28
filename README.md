@@ -354,23 +354,24 @@ on the simulated chip.
 
 | τ | 2:4 tiles | accuracy | cycles / image | chip = reference |
 |---|---|---|---|---|
-| (dense) | 0/40 | 96.39% | 3,661 | 360/360 |
-| 0.95 | 1/40 | 96.39% | 3,627 | 360/360 |
-| 0.92 | 2/40 | 95.83% | 3,594 | 360/360 |
-| 0.90 | 9/40 | 95.83% | 3,360 | 360/360 |
-| 0.88 | 15/40 | 96.39% | 3,160 | 360/360 |
-| 0.85 | 29/40 | 95.83% | 2,693 | 360/360 |
-| 0.80 | 38/40 | 95.83% | 2,393 | 360/360 |
-| 0 (all 2:4) | 40/40 | 95.83% | 2,326 | 360/360 |
+| (dense) | 0/40 | 96.39% | 3,041 | 360/360 |
+| 0.95 | 1/40 | 96.39% | 3,009 | 360/360 |
+| 0.92 | 2/40 | 95.83% | 2,978 | 360/360 |
+| 0.90 | 9/40 | 95.83% | 2,754 | 360/360 |
+| 0.88 | 15/40 | 96.39% | 2,562 | 360/360 |
+| 0.85 | 29/40 | 95.83% | 2,116 | 360/360 |
+| 0.80 | 38/40 | 95.83% | 1,829 | 360/360 |
+| 0 (all 2:4) | 40/40 | 95.83% | 1,765 | 360/360 |
 
-- **Cycles:** making every tile 2:4 cuts cycles per image by 1.57×. The
+- **Cycles:** making every tile 2:4 cuts cycles per image by 1.72×. The
   accelerator is busy 95–97% of the time; the rest is the CPU's argmax and
   descriptor patching. Measured accelerator cycles match the compiler's
   prediction exactly at every point: per-job costs (771 dense, 504 sparse),
-  less 62 for each job queued behind another (see Performance). (These are the
+  run through the load / compute pipeline model (see Performance). (These are the
   numbers for the current hardware. At commit `45083ee`, before the three
   changes described under Performance, it was 4,573 → 3,488, 1.31×; before the
-  job queue, 3,973 → 2,638, 1.51×.)
+  job queue, 3,973 → 2,638, 1.51×; before double-buffered operands, 3,661 →
+  2,326, 1.57×.)
 - **Accuracy:** it stays between 95.8% and 96.4%, which is 345 to 347 of 360
   images, so the differences are within noise for a test set this size.
   Fine-tuning is what makes this work: with every tile forced to 2:4 and *no*
@@ -531,7 +532,7 @@ instead of twice.
 | CPU test program (`riscv_pipeline_tb`) | 3,209 cycles | 2,761 | 2,629 |
 | digits, cycles per image, dense / all 2:4 | 4,573 / 3,488 | 3,973 / 2,968 | 3,973 / 2,638 |
 
-(With the job queue below: 3,661 / 2,326, and the CPU test program 2,628.)
+(With the job queue and double-buffered operands below: 3,041 / 1,765, and the CPU test program 2,493.)
 
 The regression checks that the DMA takes under 2 cycles per beat and that the
 compute start-up is at most 8 cycles. Two negative controls must fail it:
@@ -637,15 +638,15 @@ Steady state, a job costs its compute plus about one cycle (581 dense, 326
 2:4) whenever its load (97 / 88 cycles) fits under the previous compute, which
 it always does. The compiler's cycle model (`nncompile.batch_cycles`) is now a
 small two-stage pipeline model with constants from a trace; it matches the
-chip exactly on the runs above. It predicts the digits sweep's
-accelerator-busy cycles per image going from 3,553 / 2,218 (dense / all 2:4)
-to 2,933 / 1,657 (PREDICTED until the sweep is re-run), which is 1.77× between
-dense and all-2:4.
+chip exactly on the runs above. Digits sweep, 360 images, cycles per image
+(dense / all 2:4): 3,661 / 2,326 → 3,041 / 1,765 (−16.9% / −24.1%), 1.57× →
+1.72×, all 360/360 bit-exact.
 
 Area: 234,831 → 302,656 µm² (+67,825, +28.9%; yosys-slang + Nangate45, no
 buffering): the two 128-word operand banks (+43k) and the second set of 2:4
 operand registers with its selection mux (+23k). That is more than the
-+40–60k estimated beforehand. Timing not re-run.
++40–60k estimated beforehand. With `BUFFER=1`: 245,478 → 306,364 µm² (+24.8%),
+worst slack +5.465 ns at 10 ns, ≈220 MHz pre-layout, unchanged.
 Write-up: [double-buffered operands](docs/results/2026-11-28-operand-double-buffering.md) (results log, 2026-11-28). An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
 Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-up](docs/results/2026-11-28-sparse-operand-capture.md) (results log, 2026-11-28).
@@ -711,8 +712,7 @@ for timing), `sh scripts/synth_nangate.sh descriptor_fetch_unit 10`,
 - The dense MAC counter is cumulative across jobs (it does not reset per job).
 - No formal verification yet. Early SVA files for the fetch unit are kept in
   `legacy/assertions/` but are not part of the regression.
-- Whole-accelerator timing is a pre-layout estimate (≈217 MHz with `BUFFER=1`,
-  before the job queue); no placement, routing or clock tree yet (OpenROAD).
+- Whole-accelerator timing is a pre-layout estimate (≈220 MHz with `BUFFER=1`); no placement, routing or clock tree yet (OpenROAD).
 
 ## Run it
 
