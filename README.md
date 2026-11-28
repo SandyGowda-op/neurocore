@@ -511,7 +511,7 @@ compute start-up is at most 8 cycles. Two negative controls must fail it:
 operand copy). What remains around the compute is serial: jobs don't overlap,
 so fetch, DMA and write-back still run one after another. An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
-Write-up: [results log, 2026-11-28 DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md).
+Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-up](docs/results/2026-11-28-sparse-operand-capture.md) (results log, 2026-11-28).
 
 ## Area and timing
 
