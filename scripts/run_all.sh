@@ -109,10 +109,27 @@ check "  neg. control: ReLU disabled" FAIL "$r"
 # 5c. CPU window onto the shared accelerator memory, and its negative control
 s=$(TAGSUFFIX=_ok sh scripts/run_shm.sh 2>&1)
 n=$(echo "$s" | grep -c "SHM RESULT: PASS")
-check "shared-memory window: LW/SW + hazards ($n/5 pass)" PASS "$([ "$n" = 5 ] && echo PASS || echo FAIL)"
-s=$(TAGSUFFIX=_noguard DEFS="-DNO_SHM_GUARD" sh scripts/run_shm.sh 2>&1)
+check "shared-memory window + job queue: LW/SW, hazards ($n/7 pass)" PASS "$([ "$n" = 7 ] && echo PASS || echo FAIL)"
+s=$(TAGSUFFIX=_noguard DEFS="-DNO_SHM_GUARD" TESTS="haz_sw haz_lw haz_lw_known" sh scripts/run_shm.sh 2>&1)
 n=$(echo "$s" | grep -E "^haz_" | grep -c "FAIL")
 check "  neg. control: no window guard (haz_sw/lw/lw_known)" FAIL "$([ "$n" = 3 ] && echo FAIL || echo PASS)" "$n/3 fail"
+s=$(TAGSUFFIX=_noqstall DEFS="-DNO_QUEUE_FULL_STALL" TESTS="queue3" sh scripts/run_shm.sh 2>&1)
+r=$(echo "$s" | grep -q "SHM RESULT: PASS" && echo PASS || echo FAIL)
+check "  neg. control: START not stalled on a full queue" FAIL "$r"
+s=$(TAGSUFFIX=_noqdesc DEFS="-DNO_QDESC_GUARD" TESTS="haz_qdesc" sh scripts/run_shm.sh 2>&1)
+r=$(echo "$s" | grep -q "SHM RESULT: PASS" && echo PASS || echo FAIL)
+check "  neg. control: store to a queued job's descriptor not held" FAIL "$r"
+
+# 5c'. job queue + background write-back: back-to-back pairs, 5 seeds, and its negative control
+n=0
+for sd in 1 2 3 4 5; do
+  sh scripts/run_tb.sh overlap_tb +SEED=$sd >/dev/null 2>&1
+  grep -q "OVERLAP: PASS" results/overlap_tb.log && n=$((n+1))
+done
+check "job queue + background write-back, pairs ($n/5 seeds)" PASS "$([ "$n" = 5 ] && echo PASS || echo FAIL)"
+DEFS="-DNO_WB_RAW_GUARD" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
+r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo PASS || echo FAIL)
+check "  neg. control: no read-after-write-back guard" FAIL "$r"
 
 # 5d. RV32I integer ALU + branches vs a reference model (argmax + 50 random programs)
 s=$(TAGSUFFIX=_ok sh scripts/run_isa.sh 50 2>&1)

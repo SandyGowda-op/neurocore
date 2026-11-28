@@ -46,7 +46,7 @@ module nn_tb;
     integer cyc = 0, busy = 0, nimg = 360, i, bad = 0, correct = 0, bad_out = 0;
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
-        if (dut.accel_busy_reg) busy <= busy + 1;
+        if (!dut.accel_idle) busy <= busy + 1;
     end
 
     reg packed_preds;

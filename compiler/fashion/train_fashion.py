@@ -29,7 +29,10 @@ import train as tr                       # train(), mask_24(), quant(): same cod
 D_IN, D_PAD, D_H, D_OUT = 196, 200, 32, 10
 KT1, NT1, KT2, NT2 = D_PAD // 8, D_H // 8, D_H // 8, 2
 COUNTS = [0, 27, 54, 81, 108]           # 0, 25, 50, 75, 100 % of the 108 tiles
-JOB = {0: 771, 1: 504}                   # measured cycles per write-back job (dense, 2:4; profile_tb)
+JOB = {0: 771, 1: 504}                   # measured cycles per write-back job (dense, 2:4; profile_tb), as used for
+                                         # the 2026-11-28 policy study. Since the job queue, a job issued behind
+                                         # another costs 62 fewer (nncompile.batch_cycles); every tile is shifted
+                                         # equally, so the policy ranking is unchanged.
 CLASSES = ["T-shirt/top", "Trouser", "Pullover", "Dress", "Coat",
            "Sandal", "Shirt", "Sneaker", "Bag", "Ankle boot"]
 

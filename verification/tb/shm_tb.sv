@@ -1,6 +1,6 @@
 //==============================================================================
 // shm_tb : the CPU's window onto the shared accelerator memory (0x1000_0000+)
-//   +TEST=read_fmac | read_lw | haz_sw | haz_lw | haz_lw_known   (program from gen_shm_progs.py)
+//   +TEST=read_fmac | read_lw | haz_sw | haz_lw | haz_lw_known | queue3 | haz_qdesc   (program from gen_shm_progs.py)
 //   Descriptor 0: sparse job (window 0 operands). Descriptor 1: same job with
 //   FLAG_WRITEBACK, result written to 0x1000_0400.
 //   Golden: gold_arrays.svh (same sparse result as riscv_pipeline_tb).
@@ -41,11 +41,20 @@ module shm_tb;
     endtask
 
     // ---------------------------------------------------------------- monitors
-    integer cyc = 0, t_run = -1, t_end = -1, n20 = 0, errs = 0;
+        integer cyc = 0, t_run = -1, t_end = -1, n20 = 0, errs = 0;
+    integer n_run = 0, n_done = 0, lost = 0, t_run3 = -1, t_done1 = -1, t_run2 = -1, n_launch = 0, t_launch2 = -1;
     reg signed [31:0] got20 [0:63];
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
-        if (dut.accelerator_run && t_run < 0) t_run = cyc;
+                if (dut.accelerator_run && t_run < 0) t_run = cyc;
+        if (dut.accelerator_run) begin
+            n_run = n_run + 1;
+            if (n_run == 2) t_run2 = cyc;
+            if (n_run == 3) t_run3 = cyc;
+            if (dut.accel_full) lost = lost + 1;      // queue already full: this job is dropped
+        end
+                if (dut.accelerator_all_done) begin n_done = n_done + 1; if (n_done == 1) t_done1 = cyc; end
+        if (dut.u_accelerator_top.launch) begin n_launch = n_launch + 1; if (n_launch == 2) t_launch2 = cyc; end
         if (dut.wb_we && dut.wb_rd == 5'd20 && n20 < 64) begin got20[n20] = dut.wb_data; n20 = n20 + 1; end
         if (dut.wb_we && dut.wb_rd == 5'd31 && t_end < 0) t_end = cyc;
     end
@@ -57,6 +66,12 @@ module shm_tb;
         end
     endtask
 
+        function [31:0] shm_word(input integer off);
+        shm_word = {dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory[off + 3],
+                    dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory[off + 2],
+                    dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory[off + 1],
+                    dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory[off]};
+    endfunction
     reg [8*16-1:0] test;
     integer i, bad;
     initial begin
@@ -83,6 +98,25 @@ module shm_tb;
             errs = errs + bad + (n20 != 64);
             $display("  %0d/64 results correct (%0d reads seen)", 64 - bad, n20);
             $display("  READOUT_CYCLES %0d  (first START to end of program)", t_end - t_run);
+                end else if (test == "queue3") begin
+            bad = 0;
+            for (i = 0; i < 64; i = i + 1)
+                if (got20[i] !== exp_sp[i][31:0]) bad = bad + 1;
+            chk("results read back after three jobs (of 64)", 64 - bad, 64);
+            chk("START pulses reaching the accelerator", n_run, 3);
+            chk("jobs completed (all_done pulses)", n_done, 3);
+            chk("STARTs lost to a full queue", lost, 0);
+            chk("2nd START queued while job 1 runs (1 = yes)", (t_run2 < t_done1), 1);
+                        chk("3rd START held until the queue freed (1 = yes)", (t_run3 >= t_launch2 && t_run3 > t_run2 + 100), 1);
+            $display("  READOUT_CYCLES %0d  (first START to end of program)", t_end - t_run);
+                end else if (test == "haz_qdesc") begin
+            bad = 0;
+            for (i = 0; i < 64; i = i + 1)
+                if (shm_word('h800 + 4 * i) !== 32'h0) bad = bad + 1;
+            chk("result at the old dst (C[0])", shm_word('h400), exp_sp[0]);
+            chk("words written at the new dst (must be 0)", bad, 0);
+            chk("jobs completed", n_done, 2);
+            chk("descriptor 1 dst after the program", dut.u_accelerator_top.u_descriptor_memory.mem[1*8 + 3], 32'h1000_0800);
         end else if (test == "haz_sw") begin
             for (i = 0; i < 8; i = i + 1) chk("row 0 result unaffected by the store", dut.rf.regs[20 + i], exp_sp[i]);
             chk("the store still happened (after the job)",

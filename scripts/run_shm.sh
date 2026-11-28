@@ -11,7 +11,7 @@ python3 "$ROOT/scripts/gen_shm_progs.py" "$PROGS" >/dev/null || exit 1
     -s shm_tb -o sim.vvp $PKGS $REST "$TBD/shm_tb.sv" ) > "$ROOT/results/shm_compile${TAGSUFFIX}.log" 2>&1 \
   || { echo "compile failed: results/shm_compile${TAGSUFFIX}.log"; exit 1; }
 SUM="$ROOT/results/shm_summary${TAGSUFFIX}.log"; : > "$SUM"
-for t in read_fmac read_lw haz_sw haz_lw haz_lw_known; do
+for t in ${TESTS:-read_fmac read_lw haz_sw haz_lw haz_lw_known queue3 haz_qdesc}; do
   W="$B/$t"; rm -rf "$W"; mkdir -p "$W/mem files"
   cp "$MEM"/*.mem "$W/mem files"/ 2>/dev/null; cp "$MEM"/*.mem "$W"/ 2>/dev/null
   cp "$PROGS/$t.mem" "$W/mem files/instruction_memory.mem"

@@ -50,11 +50,11 @@ module riscv_pipeline (
     wire id_is_relu; //CUSTOM ISA EXTENSION CONTROL SIGNALS
     wire id_is_fmac_read; //CUSTOM ISA EXTENSION CONTROL SIGNALS
     wire id_is_fmac_setdesc; //CUSTOM ISA EXTENSION CONTROL SIGNALS (funct3=011, writes descriptor_index_reg)
-    reg  accel_done_reg;   // latched job-complete flag (driven in NEUROCORE INTEGRATION block)
-    reg  accel_busy_reg;   // set when FMAC_START dispatches, cleared on all_done -- gates a 2nd START
+        wire accel_idle;       // accelerator_top: no job running or queued, no write-back in flight
+    wire accel_full;       // accelerator_top: one job already queued -- a further START must wait
     wire accel_fetching;   // accelerator_top is fetching a descriptor (store-vs-fetch guard)
     wire accelerator_any_error; // sticky error flag from accelerator_top (declared early: read by FMAC_READ status)
-    wire accelerator_all_done; // all_done pass-through (driven in NEUROCORE INTEGRATION block)
+    wire accelerator_all_done; // one pulse per retired job; the CPU waits on accel_idle instead (kept for testbenches)
     wire idex_is_fmac;     // FMAC_START currently in EX (assigned in EX-stage decode)
     wire [31:0] relu_result; //RELU RESULT WIRE
     wire [31:0] mmul_rdata; //MMUL RESULT READ DATA WIRE
@@ -216,41 +216,45 @@ module riscv_pipeline (
     (mmul_read_addr == 32'h00001008);
 
     // ID-stage view of a load/store address (base forwarded from EX/MEM, MEM/WB, RF)
-    wire id_addr_in_shm  = (mmul_read_addr[31:17] == 15'h0800);       // 0x1000_0000-0x1001_FFFF
+        wire id_addr_in_shm  = (mmul_read_addr[31:17] == 15'h0800);       // 0x1000_0000-0x1001_FFFF
+    wire id_addr_in_desc = (mmul_read_addr[31:12] == 20'h00002);      // descriptor window 0x2000-0x2FFF
     wire id_addr_unknown;   // base register still being produced in EX (assigned after ID/EX below)
 
-    // reading_mmul_result (old MMIO poll @ 0x1008) still gates on
-    // mmul_result_valid. reading_fmac_result (FMAC_READ) now gates on
-    // accel_done_reg instead -- see NEUROCORE INTEGRATION block below --
-    // since FMAC_START no longer drives the old mmul_mem accelerator.
+        // reading_mmul_result (old MMIO poll @ 0x1008) still gates on
+    // mmul_result_valid.
     //
-    // "|| idex_is_fmac": accel_done_reg only clears once FMAC_START reaches EX
-    // (one cycle after it left ID). A FMAC_READ sitting in ID directly behind
-    // that START would still see the PREVIOUS job's stale done=1 and sail
-    // through, reading old results. While a START is in EX the new job is by
-    // definition not done yet, so hold the read one more cycle; from then on
-    // accel_done_reg itself is 0 and takes over.
+    // FMAC_READ waits until the accelerator is idle: no job running, none
+    // queued, no write-back in flight. "|| idex_is_fmac": a START in EX has
+    // not reached accelerator_top yet, so accel_idle still reads 1 for that
+    // one cycle; hold the read behind it.
     //
-    // "id_is_fmac && accel_busy_reg": a second FMAC_START reaching EX while a
-    // job is still running would have its `run` pulse silently dropped by
-    // accelerator_top (it only accepts run in TOP_IDLE) instead of erroring
-    // -- stall it in ID until accel_busy_reg clears on all_done, same
-    // mechanism as the FMAC_READ RAW hazard above.
+    // FMAC_START: accelerator_top queues one job, so a START may issue while a
+    // job runs. It stalls only when a job is already queued (accel_full), or
+    // when another START is in EX (it will fill the queue next cycle).
     assign accel_raw_hazard =
     (reading_mmul_result && !mmul_result_valid) ||
-    (reading_fmac_result && (!accel_done_reg || idex_is_fmac)) ||
-    (id_is_fmac && (accel_busy_reg || idex_is_fmac))
+        (reading_fmac_result && (!accel_idle || idex_is_fmac)) ||
+    `ifdef NO_QUEUE_FULL_STALL
+    (id_is_fmac && idex_is_fmac)            // negative control: a START may hit a full queue
+`else
+    (id_is_fmac && (accel_full || idex_is_fmac))
+`endif
 `ifndef NO_DESC_STORE_GUARD
     // a store behind START must not land while the DFU is still reading the descriptor
-    || (id_mem_write && (idex_is_fmac || accel_fetching))
+        || (id_mem_write && (idex_is_fmac || accel_fetching))
+    `endif
+`ifndef NO_QDESC_GUARD
+    // a store into the descriptor table while a job is queued could change
+    // that job's descriptor before it is fetched
+    || (id_mem_write && accel_full && (id_addr_unknown || id_addr_in_desc))
 `endif
 `ifndef NO_SHM_GUARD
-    // shared-memory window: while a job runs (START in EX, or busy until all_done,
-    // which comes after result write-back) a load could read stale results and a
-    // store could change operands the DMA has not fetched yet. Hold the access in
-    // ID. If the base register is still being computed in EX the address is not
-    // known yet, so hold it too (conservative).
-    || ((id_mem_read || id_mem_write) && (accel_busy_reg || idex_is_fmac) &&
+        // shared-memory window: until the accelerator is idle (START in EX, a job
+    // running or queued, or a write-back in flight) a load could read stale
+    // results and a store could change operands the DMA has not fetched yet.
+    // Hold the access in ID. If the base register is still being computed in
+    // EX the address is not known yet, so hold it too (conservative).
+    || ((id_mem_read || id_mem_write) && (!accel_idle || idex_is_fmac) &&
         (id_addr_unknown || id_addr_in_shm))
 `endif
     ;
@@ -503,7 +507,7 @@ module riscv_pipeline (
         // doesn't fit in 32 bits. A real fix needs a wider read (e.g. a
         // second funct3 for the high half) -- out of scope for now, flagged
         // rather than silently truncated without comment.
-        (forwarded_rs1[6] ? {30'b0, accel_busy_reg, accelerator_any_error}
+        (forwarded_rs1[6] ? {30'b0, !accel_idle, accelerator_any_error}
                           : (forwarded_rs1[7] ? accel_read_data[63:32] : accel_read_data[31:0])) :
 
         normal_alu_result;
@@ -664,38 +668,9 @@ end
     end
     `endif
 
-    // accel_done_reg: latched job-complete flag for accelerator_top, kept
-    // separate from mmul_result_valid (which still gates the old MMIO
-    // polling read). Set on accelerator_top's one-cycle all_done pulse,
-    // cleared the next time FMAC_START dispatches a new job -- so a stale
-    // "done" from a previous job can never unblock a FMAC_READ for a job
-    // that hasn't actually finished yet.
     wire accelerator_run;
 
     assign accelerator_run = idex_is_fmac;
-
-    always @(posedge clk or posedge rst) begin
-        if (rst)
-            accel_done_reg <= 1'b0;
-        else if (idex_is_fmac)
-            accel_done_reg <= 1'b0;
-        else if (accelerator_all_done)
-            accel_done_reg <= 1'b1;
-    end
-
-    // accel_busy_reg: set the moment FMAC_START dispatches (EX), cleared on
-    // all_done. accelerator_top only accepts `run` while it's in TOP_IDLE --
-    // a second FMAC_START reaching EX mid-job would silently be dropped
-    // instead of erroring, so it's stalled in ID (accel_raw_hazard above)
-    // for as long as this is set, same mechanism FMAC_READ already uses.
-    always @(posedge clk or posedge rst) begin
-        if (rst)
-            accel_busy_reg <= 1'b0;
-        else if (idex_is_fmac)
-            accel_busy_reg <= 1'b1;
-        else if (accelerator_all_done)
-            accel_busy_reg <= 1'b0;
-    end
 
     // Descriptor preload comes in on the desc_* top-level ports (driven by
     // the testbench) -- the CPU itself doesn't author descriptors yet. This
@@ -716,7 +691,9 @@ end
         .run          (accelerator_run),
         .job_index_in (descriptor_index_reg),
         .all_done     (accelerator_all_done),
-        .any_error    (accelerator_any_error),
+                .any_error    (accelerator_any_error),
+        .accel_idle   (accel_idle),
+        .accel_full   (accel_full),
 
         .cpu_we          (desc_we | desc_sel),
         .cpu_desc_idx    (desc_sel ? exmem_alu[11:5] : desc_idx),

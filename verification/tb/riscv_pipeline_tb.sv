@@ -196,15 +196,15 @@ module riscv_pipeline_tb;
         // A weak/dropped busy-stall shows up as a SHORT freeze here (the
         // START falls through immediately instead of waiting) or as a
         // TIMEOUT further down (job1 2nd run never dispatches at all).
-        // H7, the real check: the 4th run pulse (job1's 2nd dispatch) must
-        // not fire before the 3rd all_done (job0's 2nd run finishing). If
-        // the busy-stall is missing/broken, t_run[3] lands right after
-        // t_run[2] instead (a handful of cycles for addi+setdesc), i.e.
-        // long before job0's 2nd run is actually done.
-        if (t_run[3] < t_done[2]) begin errs = errs + 1;
-            $display("  [FAIL] H7 job1 2nd START fired at %0d ns, BEFORE job0 2nd run done at %0d ns -- not stalled", t_run[3], t_done[2]);
+                // H7: the accelerator queues one job, so the 4th run pulse (job1's
+        // 2nd dispatch, issued right behind job0's 2nd START) goes in while
+        // job0's 2nd run is still going, and is not dropped (x21/x22 above
+        // and the all_done count in H8 prove it ran). A START reaching a
+        // FULL queue is covered by shm_tb queue3.
+        if (t_run[3] >= t_done[2]) begin errs = errs + 1;
+            $display("  [FAIL] H7 job1 2nd START fired at %0d ns, after job0 2nd run done at %0d ns -- not queued", t_run[3], t_done[2]);
         end else
-            $display("  [ OK ] H7 job1 2nd START held until job0 2nd run done (fired %0d ns after, at %0d ns)", t_run[3]-t_done[2], t_run[3]);
+            $display("  [ OK ] H7 job1 2nd START queued behind job0 2nd run (fired %0d ns before it finished)", t_done[2]-t_run[3]);
 
         $display("");
         $display("  ---- full 64-element matrices read back through FMAC_READ ----");

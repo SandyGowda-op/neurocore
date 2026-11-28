@@ -177,9 +177,34 @@ def program(nbatch):
     return p
 
 # ---------------------------------------------------------------- predicted cycles (from measured per-job costs)
-JOB_CYCLES = {(0, 0): 771, (1, 0): 504}          # (sparse, -) -> cycles of a write-back job (profile_tb; was 890 / 674
-                                                 # before the one-beat-per-cycle scratchpad write, then 771 / 570
-                                                 # before 2:4 operands were captured during the DMA)
+JOB_CYCLES = {(0, 0): 771, (1, 0): 504}          # (sparse, -) -> cycles of a write-back job run on its own (profile_tb;
+                                                 # was 890 / 674 before the one-beat-per-cycle scratchpad write, then
+                                                 # 771 / 570 before 2:4 operands were captured during the DMA)
+# Job queue + background write-back: a job issued behind another starts while the
+# previous write-back is still running, hiding QUEUE_OVERLAP cycles of it. If the
+# job reads memory that write-back is writing, it first waits RAW_WAIT cycles.
+QUEUE_OVERLAP = 62                               # measured: overlap_tb, nn_tb launch-to-launch 709 / 442
+RAW_WAIT      = 37                               # measured: overlap_tb chained pairs
+BUSY_EDGE     = -2                               # accel_idle counts from the cycle after the first START
+
+def _ranges(d):
+    w = d["words"]
+    sa, sb, sc = w[5] & 0xffff, w[6] >> 16, w[6] & 0xffff
+    src = [(w[0], 8 * sa), (w[1], 8 * sb)] + ([(w[2], 64)] if d["sparse"] else [])
+    return src, (w[3], 8 * sc)
+
+def batch_cycles(descs):
+    """Accelerator-busy cycles for one batch: all jobs issued back to back."""
+    total, prev_dst = 0, None                    # prev_dst: range the previous job writes back, if any
+    for d in descs:
+        total += JOB_CYCLES[(d["sparse"], 0)]
+        if prev_dst:
+            total -= QUEUE_OVERLAP
+            src, _ = _ranges(d)
+            if any(a < prev_dst[0] + prev_dst[1] and prev_dst[0] < a + n for a, n in src):
+                total += RAW_WAIT
+        prev_dst = _ranges(d)[1] if d["words"][7] & (F_WB | F_ACC | F_RELU) else None
+    return total + BUSY_EDGE
 
 def main():
     model_path, out = sys.argv[1], sys.argv[2]
@@ -204,11 +229,11 @@ def main():
     open(os.path.join(out, "nn_labels.mem"), "w").write("".join(f"{v:08x}\n" for v in y))
     open(os.path.join(out, "nn_golden_out_last.mem"), "w").write("".join(f"{v:08x}\n" for row in out_last for v in row))
     nsp = sum(d["sparse"] for d in descs)
-    pred_cyc = nbatch * sum(JOB_CYCLES[(d["sparse"], 0)] for d in descs)
+    pred_cyc = nbatch * batch_cycles(descs)
     info = (f"model {os.path.basename(model_path)}  tau {model['tau']}\n"
             f"images {8 * nbatch} ({nbatch} batches)  2:4 tiles {nsp}/40\n"
             f"reference accuracy {acc * 100:.2f}%  (train.py int8: {model['acc_int8'] * 100:.2f}%)\n"
-            f"PREDICTED accelerator cycles {pred_cyc} ({pred_cyc / (8 * nbatch):.0f}/image, from per-job costs)\n")
+            f"PREDICTED accelerator cycles {pred_cyc} ({pred_cyc / (8 * nbatch):.0f}/image, from per-job costs + queue overlap)\n")
     open(os.path.join(out, "nn_info.txt"), "w").write(info)
     print(info, end="")
 

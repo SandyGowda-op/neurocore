@@ -6,7 +6,7 @@ result can be reproduced from its entry alone. Entries are not edited after the
 fact; a later result gets a new entry that refers back.
 
 Labels: **MEASURED** = run on the stated commit and tools.
-**PREDICTED** = estimated, not run.
+**PREDICTED** = estimated, not run. **VERIFIED-HERE** = run in the development environment only, not yet on the author's machine.
 
 | Date | Entry | Headline |
 |---|---|---|
@@ -15,3 +15,4 @@ Labels: **MEASURED** = run on the stated commit and tools.
 | 2026-11-28 | [Where a job's cycles go; DMA at one beat per cycle](2026-11-28-dma-one-beat-per-cycle.md) | Scratchpad took a 64-bit beat every 3 cycles; even/odd bank halves fix it: jobs 891/674 → 771/570, digits 1.31× → 1.34× (3,973 → 2,968 cycles/image), all bit-exact |
 | 2026-11-28 | [2:4 start-up: operands captured during the DMA](2026-11-28-sparse-operand-capture.md) | 69-cycle copy into the 2:4 operand registers removed: 2:4 job 570 → 504, per-job 1.53×; digits 1.51× (3,973 → 2,638 cycles/image), Fashion 1.52×, all bit-exact |
 | 2026-11-28 | [Synthesis: area −18%, first whole-design clock estimate](2026-11-28-synthesis-area-timing.md) | 284,411 → 232,321 µm² (unused 2:4 scratchpad removed); a yosys-slang-only bug fixed; with load buffering (`BUFFER=1`) the whole accelerator meets 10 ns, ≈217 MHz pre-layout |
+| 2026-11-28 | [Job queue and background write-back](2026-11-28-job-queue-background-writeback.md) | One job queued, write-back overlaps the next job's fetch + DMA, read-after-write-back guard: 62 of 64 write-back cycles hidden per job; digits 3,661 / 2,326 cycles/image (1.57×), −8 to −12%, bit-exact 360/360; +1.1% area |

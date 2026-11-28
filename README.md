@@ -88,7 +88,7 @@ compiled out, which must fail.
 
 | # | Hazard | Fix | Test | Negative control |
 |---|---|---|---|---|
-| 1 | Second `FMAC_START` while a job runs is silently dropped | stall `START` while busy | T1, H7 | – |
+| 1 | Second `FMAC_START` while a job runs is silently dropped | queue one job; stall `START` only when the queue is full | T1, H7, shm queue3 | `-DNO_QUEUE_FULL_STALL` |
 | 2 | ALU result → `BEQ` right behind it compares a stale value | 1-cycle stall | T2 | – |
 | 3 | `FMAC_READ` result → `BEQ` right behind it | 1-cycle stall | T3 | – |
 | 4 | Invalid descriptor (rows/cols/k = 0) hangs the accelerator | error path, status readable | T4 | – |
@@ -99,6 +99,8 @@ compiled out, which must fail.
 | 9 | A store right behind `START` corrupts the descriptor being fetched | stall stores during `START`/fetch | T6c | `-DNO_DESC_STORE_GUARD` |
 | 10 | CPU `SW` into the shared memory while a job reads its operands | stall `LW`/`SW` to the window while busy | shm haz_sw | `-DNO_SHM_GUARD` |
 | 11 | CPU `LW` of a result before the job has written it | same stall; address not yet known in ID counts as "in the window" | shm haz_lw, haz_lw_known | `-DNO_SHM_GUARD` |
+| 12 | A queued job reads memory the previous job's background write-back hasn't written yet | hold the job before its DMA while the ranges overlap | overlap_tb "tail" | `-DNO_WB_RAW_GUARD` |
+| 13 | A store into the descriptor table changes a queued job's descriptor before it is fetched | stall stores to `0x2000`–`0x2FFF` while a job is queued | shm haz_qdesc | `-DNO_QDESC_GUARD` |
 
 Bugs found by synthesis rather than simulation, all fixed:
 
@@ -122,7 +124,7 @@ T6 CPU-authored descriptors (7/7 pass)                     ok (PASS)
   neg. control: no store guard (t6c1/2/4/5)                ok (FAIL, 4/4 fail)
 multijob (32 1)                                            ok (PASS)
 multijob (64 7 +IDENT)                                     ok (PASS)
-riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycles 2629)
+riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycles 2628)
 accelerator_top_tb (sparse, dense, equivalence)            ok (PASS)
 write-back + chaining, dense and sparse (5/5 seeds)        ok (PASS)
   neg. control: write-back disabled                        ok (FAIL)
@@ -130,15 +132,24 @@ K-tile accumulate, dense+sparse tiles (5/5 seeds)          ok (PASS)
   neg. control: accumulate disabled                        ok (FAIL)
 fused ReLU, single jobs + 4-tile layer (5/5 seeds)         ok (PASS)
   neg. control: ReLU disabled                              ok (FAIL)
-shared-memory window: LW/SW + hazards (5/5 pass)           ok (PASS)
+shared-memory window + job queue: LW/SW, hazards (7/7 pass) ok (PASS)
   neg. control: no window guard (haz_sw/lw/lw_known)       ok (FAIL, 3/3 fail)
+  neg. control: START not stalled on a full queue          ok (FAIL)
+  neg. control: store to a queued job's descriptor not held ok (FAIL)
+job queue + background write-back, pairs (5/5 seeds)       ok (PASS)
+  neg. control: no read-after-write-back guard             ok (FAIL)
 RV32I ALU + branches vs reference (argmax + 50 random)     ok (PASS)
   neg. control: ALU funct3 ignored (all adds)              ok (FAIL)
   neg. control: branch funct3 ignored (all BEQ)            ok (FAIL)
 digits MLP on chip, 16 images bit-exact vs reference       ok (PASS)
   neg. control: digits MLP with ReLU disabled              ok (FAIL)
 Fashion-MNIST on chip, 16 images bit-exact vs reference    ok (PASS)
+DMA < 2 cycles/beat; compute start-up <= 8 cycles          ok (PASS)
+  neg. control: serial scratchpad write (3 cycles/beat)    ok (FAIL)
+  neg. control: 2:4 operands copied after the DMA (69 cycles) ok (FAIL)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
+----
+checks as expected: 44   mismatches: 0
 ```
 
 What the system-level tests do:
@@ -153,6 +164,11 @@ What the system-level tests do:
 - **random sweep:** 50 random 2:4-sparse A / dense B matrices through the full
   CPU + accelerator, all six metadata codes exercised, checked against a
   Python golden model.
+- **overlap_tb:** pairs of jobs issued back to back, dense and 2:4, 5 seeds:
+  a chained pair (the second job reads the first's output), a "tail" pair
+  (the second job's first operand row is the *last* row the first job writes
+  back, so it would be read stale without the guard), and an independent pair
+  (no stall allowed, and the pair must take fewer cycles than two single jobs).
 - **accelerator_top_tb:** the same A×B run through the sparse path (compressed)
   and the dense path (expanded); both must match each other and a golden
   model, including a random case.
@@ -244,10 +260,12 @@ it with ordinary `LW`/`SW`:
 | `0x2000` – `0x2FFF` | descriptor table (CPU `SW` only) |
 | everything else | CPU's private data memory |
 
-Only one job runs at a time, so the two engines take turns on one memory port.
-While a job is running, the CPU's loads and stores to the window stall until it
-finishes. If a load or store's base register comes from the instruction just
-before it, the address isn't known yet, so it also stalls while a job is running.
+Only one job computes at a time, so the two engines take turns on one memory
+port (a job's DMA reads and the previous job's background write-back use
+separate ports). Until the accelerator is idle (no job running or queued, no
+write-back in flight), the CPU's loads and stores to the window stall. If a load
+or store's base register comes from the instruction just before it, the address
+isn't known yet, so it also stalls until the accelerator is idle.
 Moving everything into one memory changed no cycle count: the CPU program and
 the `accelerator_top_tb` numbers stayed exactly the same.
 
@@ -334,21 +352,23 @@ on the simulated chip.
 
 | τ | 2:4 tiles | accuracy | cycles / image | chip = reference |
 |---|---|---|---|---|
-| (dense) | 0/40 | 96.39% | 3,973 | 360/360 |
-| 0.95 | 1/40 | 96.39% | 3,940 | 360/360 |
-| 0.92 | 2/40 | 95.83% | 3,906 | 360/360 |
-| 0.90 | 9/40 | 95.83% | 3,673 | 360/360 |
-| 0.88 | 15/40 | 96.39% | 3,472 | 360/360 |
-| 0.85 | 29/40 | 95.83% | 3,005 | 360/360 |
-| 0.80 | 38/40 | 95.83% | 2,705 | 360/360 |
-| 0 (all 2:4) | 40/40 | 95.83% | 2,638 | 360/360 |
+| (dense) | 0/40 | 96.39% | 3,661 | 360/360 |
+| 0.95 | 1/40 | 96.39% | 3,627 | 360/360 |
+| 0.92 | 2/40 | 95.83% | 3,594 | 360/360 |
+| 0.90 | 9/40 | 95.83% | 3,360 | 360/360 |
+| 0.88 | 15/40 | 96.39% | 3,160 | 360/360 |
+| 0.85 | 29/40 | 95.83% | 2,693 | 360/360 |
+| 0.80 | 38/40 | 95.83% | 2,393 | 360/360 |
+| 0 (all 2:4) | 40/40 | 95.83% | 2,326 | 360/360 |
 
-- **Cycles:** making every tile 2:4 cuts cycles per image by 1.51×. The
-  accelerator is busy 96–97% of the time; the rest is the CPU's argmax and
-  descriptor patching. Measured accelerator cycles match a prediction from
-  per-job costs (771 dense, 504 sparse) exactly. (These are the numbers for the
-  current hardware; the original run at commit `45083ee`, before the two
-  changes described under Performance, measured 4,573 → 3,488, 1.31×.)
+- **Cycles:** making every tile 2:4 cuts cycles per image by 1.57×. The
+  accelerator is busy 95–97% of the time; the rest is the CPU's argmax and
+  descriptor patching. Measured accelerator cycles match the compiler's
+  prediction exactly at every point: per-job costs (771 dense, 504 sparse),
+  less 62 for each job queued behind another (see Performance). (These are the
+  numbers for the current hardware. At commit `45083ee`, before the three
+  changes described under Performance, it was 4,573 → 3,488, 1.31×; before the
+  job queue, 3,973 → 2,638, 1.51×.)
 - **Accuracy:** it stays between 95.8% and 96.4%, which is 345 to 347 of 360
   images, so the differences are within noise for a test set this size.
   Fine-tuning is what makes this work: with every tile forced to 2:4 and *no*
@@ -509,11 +529,67 @@ instead of twice.
 | CPU test program (`riscv_pipeline_tb`) | 3,209 cycles | 2,761 | 2,629 |
 | digits, cycles per image, dense / all 2:4 | 4,573 / 3,488 | 3,973 / 2,968 | 3,973 / 2,638 |
 
+(With the job queue below: 3,661 / 2,326, and the CPU test program 2,628.)
+
 The regression checks that the DMA takes under 2 cycles per beat and that the
 compute start-up is at most 8 cycles. Two negative controls must fail it:
 `-DSPAD_SERIAL_WRITE` (old scratchpad write) and `-DSPARSE_READBACK` (old 2:4
-operand copy). What remains around the compute is serial: jobs don't overlap,
-so fetch, DMA and write-back still run one after another. An earlier loader/compute optimisation pass (tag `opt-v1`) took the
+operand copy).
+
+### Job queue and background write-back
+
+Until this change jobs ran strictly one after another: the CPU could not issue
+the next `FMAC_START` until the previous job, including its 64-cycle
+write-back, had finished. Now:
+
+- **The accelerator queues one job.** A `START` issued while a job runs is
+  held and launched as soon as that job's compute is done. The CPU stalls a
+  `START` only if a job is already queued.
+- **Write-back runs in the background.** When a job's compute finishes, its
+  write-back parameters (destination, stride, accumulate/ReLU flags) are
+  copied into the write-back engine, the job completes, and the next job
+  fetches its descriptor and loads its operands while the results are still
+  being written.
+- **Read-after-write guard.** If the next job's operand ranges (A, B, and the
+  metadata for 2:4) overlap the range still being written, it waits before its
+  DMA. In the "tail" test it would otherwise read stale words; with
+  `-DNO_WB_RAW_GUARD` that test fails.
+- **CPU side:** `FMAC_READ`, and loads and stores to the shared window, wait
+  until the accelerator is idle (no job running or queued, no write-back in
+  flight). Stores to the descriptor table wait while a job is queued, so a
+  queued job's descriptor can't change before it is fetched (`-DNO_QDESC_GUARD`
+  makes `shm haz_qdesc` fail). `all_done` now pulses once per job when its
+  results are in memory.
+
+A job issued behind another hides 62 of its predecessor's 64 write-back cycles;
+if it has to wait for the guard, it gives 37 of them back. Measured in simulation:
+
+| | dense | 2:4 |
+|---|---|---|
+| one job on its own | 769 | 502 |
+| a second, independent job issued behind it | +709 | +442 |
+| two-job pair, total (saving) | 1,478 (−60) | 944 (−60) |
+| dependent pair, guard wait | 37 | 37 |
+
+Accelerator-busy cycles for 16 images (2 batches), before → after:
+
+| | before | after | change |
+|---|---|---|---|
+| digits, τ 0.85 (29 of 40 tiles 2:4) | 46,194 | 41,354 | −10.5% |
+| Fashion-MNIST, all dense | 166,536 | 153,264 | −8.0% |
+| Fashion-MNIST, 81 of 108 tiles 2:4 | 123,282 | 110,010 | −10.8% |
+
+The cycle model in the compilers (`nncompile.batch_cycles`) now adds up the
+per-job costs, takes off 62 cycles for each job issued behind a job that writes
+back, and adds 37 for each job that has to wait for the guard. It matches the
+chip exactly on both demos (whose jobs all write back and never hit the guard). With every job shortened by the same amount, the ratio between
+dense and 2:4 per image grows: digits, 360 images, 3,973 / 2,638 → 3,661 /
+2,326 cycles per image (dense / all 2:4), 1.51× → 1.57×.
+
+Area: +2,510 µm² (+1.1%, 232,321 → 234,831 µm², yosys-slang + Nangate45, no
+buffering) for the write-back parameter registers, the queue entry and the
+range comparators. Timing has not been re-run yet.
+Write-up: [job queue and background write-back](docs/results/2026-11-28-job-queue-background-writeback.md) (results log, 2026-11-28). An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
 Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-up](docs/results/2026-11-28-sparse-operand-capture.md) (results log, 2026-11-28).
 
@@ -562,8 +638,10 @@ for timing), `sh scripts/synth_nangate.sh descriptor_fetch_unit 10`,
 - One 8×8 tile per descriptor. Larger K runs as several descriptors with
   `FLAG_ACCUMULATE`; larger M/N as more descriptors (no hardware tiling loop yet).
 - Accumulation is 32-bit and wraps (no saturation).
-- The CPU can't touch the shared memory while a job is running (it stalls);
-  there is no double buffering yet.
+- The CPU can't touch the shared memory until the accelerator is idle (it
+  stalls). The job queue is one deep and operands are not double-buffered yet,
+  so a queued job's DMA still waits for the previous compute to finish; only
+  the write-back overlaps.
 - Write-back stores the low 32 bits of each result (no saturation yet).
 - The shared data memory is a behavioural model (not synthesisable;
   black-boxed in synthesis).
@@ -574,7 +652,8 @@ for timing), `sh scripts/synth_nangate.sh descriptor_fetch_unit 10`,
 - The dense MAC counter is cumulative across jobs (it does not reset per job).
 - No formal verification yet. Early SVA files for the fetch unit are kept in
   `legacy/assertions/` but are not part of the regression.
-- Whole-accelerator timing is a pre-layout estimate (≈217 MHz with `BUFFER=1`); no placement, routing or clock tree yet (OpenROAD).
+- Whole-accelerator timing is a pre-layout estimate (≈217 MHz with `BUFFER=1`,
+  before the job queue); no placement, routing or clock tree yet (OpenROAD).
 
 ## Run it
 

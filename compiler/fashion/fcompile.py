@@ -21,7 +21,7 @@ Usage: fcompile.py MODEL.json OUTDIR [NBATCH]   (default 120 batches = 960 image
 import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
-from nncompile import (T, MEM_BASE, F_WB, F_ACC, F_RELU, F_SPARSE, PRED_ADDR, GO_ADDR, U32, s32,
+from nncompile import (batch_cycles, T, MEM_BASE, F_WB, F_ACC, F_RELU, F_SPARSE, PRED_ADDR, GO_ADDR, U32, s32,
                        ADDI, SLLI, LW, ADD, SW, LUI, B, BGE, BLT, BEQ, START, SETDESC, NOP, li,
                        tiles, compress)
 
@@ -167,7 +167,7 @@ def main():
     open(os.path.join(out, "nn_layout.txt"), "w").write(
         f"+NIMG={8 * nbatch} +NDESC={len(descs)} +NCHUNK={nchunk} +OUT_OFF={L['OUT']} +PACKED\n")
     nsp = sum(d["sparse"] for d in descs)
-    pred = nbatch * sum(771 if not d["sparse"] else 504 for d in descs)   # per-job cost, profile_tb
+    pred = nbatch * batch_cycles(descs)          # per-job cost (profile_tb) less queue overlap
     info = (f"model {os.path.basename(model_path)}  policy {model['policy']}  2:4 tiles {nsp}/{len(descs)}\n"
             f"images {8 * nbatch} ({nbatch} batches, {nchunk} chunks of {bpc})\n"
             f"reference accuracy {acc * 100:.2f}% on these images (10k test set: {model['acc_test_10k'] * 100:.2f}%)\n"
