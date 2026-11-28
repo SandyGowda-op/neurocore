@@ -495,7 +495,10 @@ scratchpads, and it filled them by reading the scratchpads back one element
 per cycle after the DMA had finished (64 reads for B, plus latency). The
 registers are now filled as the DMA writes the scratchpads, so they're already
 full when the transfer completes and compute starts after 4 cycles, as for dense.
-No storage is added; the same registers are just loaded earlier.
+No storage is added; the same registers are just loaded earlier. Since the 2:4
+engine reads only these registers, the 2:4 path no longer has a scratchpad at
+all (it is built only with `-DSPARSE_READBACK`): the operands are stored once
+instead of twice.
 
 | | before | + one-beat DMA | + capture during DMA |
 |---|---|---|---|
