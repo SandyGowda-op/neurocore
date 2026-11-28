@@ -362,8 +362,9 @@ Honest limits:
   harder networks.
 - There are no biases, because the hardware has no bias add.
 - τ is a magnitude rule, not an accuracy-aware search.
-- Cycles come from simulation, not silicon. There is no clock-frequency claim,
-  since whole-design Fmax isn't measured yet.
+- Cycles come from simulation, not silicon. The only clock figure is a
+  pre-layout estimate (≈217 MHz with load buffering, see Area and timing), so
+  no time or energy is claimed.
 
 `python3 compiler/report.py` draws what the network learned. It shows the
 training and fine-tuning curves, the compiler's dense/2:4 choice for every tile
@@ -445,7 +446,7 @@ Limits:
   with each other.
 - Results are from one dataset, one network size and greedy selection (not
   optimal).
-- There's still no bias and no Fmax.
+- There's still no bias, and the clock figure is pre-layout only.
 
 `python3 compiler/fashion/report_fashion.py` draws all of this, plus a gallery of
 test images labelled with the simulated chip's own answers and the chip's
@@ -518,27 +519,41 @@ Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-
 
 ## Area and timing
 
-Yosys + OpenSTA, Nangate45 typical corner, post-synthesis, pre-layout
-(no wire load, ideal clock), 10 ns target. The descriptor memory is treated
-as an SRAM macro (black box), as a real chip would; synthesising it as
+Yosys (slang front-end) + OpenSTA, Nangate45 typical corner, post-synthesis,
+pre-layout (no wire load, ideal clock), 10 ns target. The descriptor memory is
+treated as an SRAM macro (black box), as a real chip would; synthesising it as
 flip-flops adds about 301,000 µm² and creates huge-fanout nets.
 
-| Block | Area (µm²) | Fmax |
+| Block | Area (µm²) | Fmax (pre-layout) |
 |---|---|---|
 | Descriptor fetch unit | 5,147 | ≈ 198 MHz |
 | Descriptor controller | 2,280 | ≈ 171 MHz |
 | Top-level sequencer | ≈ 92 | – |
 | **Dispatch control total** | **≈ 7,519** | **≥ 171 MHz** |
-| Whole accelerator (descriptor memory as SRAM) | 283,408 | not yet measured |
+| Whole accelerator, as synthesised | 232,321 | – (see below) |
+| Whole accelerator, with load buffering (`BUFFER=1`) | 243,460 | **≈ 217 MHz** (slack +5.4 ns at 10 ns) |
 
-Dispatch control is about **2.7% of the accelerator's logic area**.
-A whole-accelerator Fmax is not reported yet: its worst paths are dominated
-by unbuffered high-fanout nets (one register driving ~1,000 inputs), which
-Yosys does not fix. That needs buffer insertion and gate sizing
-(OpenROAD `repair_design`); it is next on the list.
+Dispatch control is about **3.2% of the accelerator's logic area**.
 
-Reproduce: `sh scripts/synth_nangate.sh accelerator_top 10`,
-`sh scripts/synth_nangate.sh descriptor_fetch_unit 10`,
+**Whole-design timing needs `BUFFER=1`.** Without it, Yosys picks each gate
+for its logic function only, so a signal with thousands of loads (for example
+the write-back read index, which selects one of 64 64-bit results) sits on one
+small gate. The worst slack then measures that net, not the logic, and it swings
+between −25 and −75 ns with unrelated changes. `BUFFER=1` gives ABC a driving
+cell and an output load, so it buffers and sizes gates as a real flow would.
+That costs 4.8% area, and the worst path becomes about 4.6 ns of ordinary logic
+and buffer chains. It is still an estimate: no placement, wires or clock tree.
+
+**Area history** (whole accelerator, same toolchain): 284,411 µm² before the
+2026-11-28 changes; 232,321 after them (−18.3%). The one-beat DMA made the
+scratchpad banks slightly smaller, and the 2:4 operand capture added about
+12,500 µm². The 2:4 path's scratchpad, now unused, was removed (about
+−66,000 µm²): its operands are stored once instead of twice. Details:
+[results log, 2026-11-28 synthesis](docs/results/2026-11-28-synthesis-area-timing.md).
+An earlier run of a different Yosys version, before write-back, gave 283,408 µm².
+
+Reproduce: `sh scripts/synth_nangate.sh accelerator_top 10` (add `BUFFER=1`
+for timing), `sh scripts/synth_nangate.sh descriptor_fetch_unit 10`,
 `sh scripts/synth_nangate.sh descriptor_controller 10`
 (`SRAM_BB=0` synthesises the descriptor memory as flip-flops).
 
@@ -559,7 +574,7 @@ Reproduce: `sh scripts/synth_nangate.sh accelerator_top 10`,
 - The dense MAC counter is cumulative across jobs (it does not reset per job).
 - No formal verification yet. Early SVA files for the fetch unit are kept in
   `legacy/assertions/` but are not part of the regression.
-- No whole-accelerator Fmax yet (needs buffer insertion / OpenROAD); control-block timing is reported above.
+- Whole-accelerator timing is a pre-layout estimate (≈217 MHz with `BUFFER=1`); no placement, routing or clock tree yet (OpenROAD).
 
 ## Run it
 
