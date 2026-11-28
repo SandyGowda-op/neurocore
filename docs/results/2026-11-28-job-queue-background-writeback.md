@@ -1,8 +1,8 @@
 # 2026-11-28: job queue and background write-back
 
-**Status:** VERIFIED-HERE: run in the development environment (Icarus Verilog
-12.0 and 14.0 devel; YoWASP yosys 0.71 with yosys-slang). Not yet re-run on the
-author's machine; when it is, this line becomes MEASURED with the commit hash.
+**Status:** MEASURED. Reproduced on the author's machine: digits sweep identical
+to below; `BUFFER=1` synthesis 245,478 µm², worst slack +5.463 ns at 10 ns
+(≈220 MHz pre-layout, was ≈217). **Commit:** `306ba52`; neurocore-accel `785aecc`.
 **Follows:** [2026-11-28 2:4 start-up](2026-11-28-sparse-operand-capture.md) and
 [synthesis](2026-11-28-synthesis-area-timing.md). After those changes a job was
 27 fetch + 86–94 DMA + 4 start-up + compute + 64 write-back, and every part ran
