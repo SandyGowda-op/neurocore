@@ -167,7 +167,7 @@ def main():
     open(os.path.join(out, "nn_layout.txt"), "w").write(
         f"+NIMG={8 * nbatch} +NDESC={len(descs)} +NCHUNK={nchunk} +OUT_OFF={L['OUT']} +PACKED\n")
     nsp = sum(d["sparse"] for d in descs)
-    pred = nbatch * batch_cycles(descs)          # per-job cost (profile_tb) less queue overlap
+    pred = nbatch * batch_cycles(descs)          # load / compute pipeline model (nncompile)
     info = (f"model {os.path.basename(model_path)}  policy {model['policy']}  2:4 tiles {nsp}/{len(descs)}\n"
             f"images {8 * nbatch} ({nbatch} batches, {nchunk} chunks of {bpc})\n"
             f"reference accuracy {acc * 100:.2f}% on these images (10k test set: {model['acc_test_10k'] * 100:.2f}%)\n"

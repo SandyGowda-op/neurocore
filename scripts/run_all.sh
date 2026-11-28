@@ -130,6 +130,9 @@ check "job queue + background write-back, pairs ($n/5 seeds)" PASS "$([ "$n" = 5
 DEFS="-DNO_WB_RAW_GUARD" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
 r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo PASS || echo FAIL)
 check "  neg. control: no read-after-write-back guard" FAIL "$r"
+DEFS="-DSINGLE_OPERAND_BUFFER" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
+r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo PASS || echo FAIL)
+check "  neg. control: single operand buffer (no load/compute overlap)" FAIL "$r"
 
 # 5d. RV32I integer ALU + branches vs a reference model (argmax + 50 random programs)
 s=$(TAGSUFFIX=_ok sh scripts/run_isa.sh 50 2>&1)

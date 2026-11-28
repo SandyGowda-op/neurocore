@@ -99,7 +99,7 @@ compiled out, which must fail.
 | 9 | A store right behind `START` corrupts the descriptor being fetched | stall stores during `START`/fetch | T6c | `-DNO_DESC_STORE_GUARD` |
 | 10 | CPU `SW` into the shared memory while a job reads its operands | stall `LW`/`SW` to the window while busy | shm haz_sw | `-DNO_SHM_GUARD` |
 | 11 | CPU `LW` of a result before the job has written it | same stall; address not yet known in ID counts as "in the window" | shm haz_lw, haz_lw_known | `-DNO_SHM_GUARD` |
-| 12 | A queued job reads memory the previous job's background write-back hasn't written yet | hold the job before its DMA while the ranges overlap | overlap_tb "tail" | `-DNO_WB_RAW_GUARD` |
+| 12 | A job reads memory that an earlier job hasn't written back yet (still computing, or its write-back in flight) | hold the job before its DMA while the ranges overlap | overlap_tb "chain", "tail" | `-DNO_WB_RAW_GUARD` |
 | 13 | A store into the descriptor table changes a queued job's descriptor before it is fetched | stall stores to `0x2000`–`0x2FFF` while a job is queued | shm haz_qdesc | `-DNO_QDESC_GUARD` |
 
 Bugs found by synthesis rather than simulation, all fixed:
@@ -124,7 +124,7 @@ T6 CPU-authored descriptors (7/7 pass)                     ok (PASS)
   neg. control: no store guard (t6c1/2/4/5)                ok (FAIL, 4/4 fail)
 multijob (32 1)                                            ok (PASS)
 multijob (64 7 +IDENT)                                     ok (PASS)
-riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycles 2628)
+riscv_pipeline_tb (H1-H9)                                  ok (PASS, total cycles 2493)
 accelerator_top_tb (sparse, dense, equivalence)            ok (PASS)
 write-back + chaining, dense and sparse (5/5 seeds)        ok (PASS)
   neg. control: write-back disabled                        ok (FAIL)
@@ -138,6 +138,7 @@ shared-memory window + job queue: LW/SW, hazards (7/7 pass) ok (PASS)
   neg. control: store to a queued job's descriptor not held ok (FAIL)
 job queue + background write-back, pairs (5/5 seeds)       ok (PASS)
   neg. control: no read-after-write-back guard             ok (FAIL)
+  neg. control: single operand buffer (no load/compute overlap) ok (FAIL)
 RV32I ALU + branches vs reference (argmax + 50 random)     ok (PASS)
   neg. control: ALU funct3 ignored (all adds)              ok (FAIL)
   neg. control: branch funct3 ignored (all BEQ)            ok (FAIL)
@@ -149,7 +150,7 @@ DMA < 2 cycles/beat; compute start-up <= 8 cycles          ok (PASS)
   neg. control: 2:4 operands copied after the DMA (69 cycles) ok (FAIL)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
 ----
-checks as expected: 44   mismatches: 0
+checks as expected: 45   mismatches: 0
 ```
 
 What the system-level tests do:
@@ -167,8 +168,9 @@ What the system-level tests do:
 - **overlap_tb:** pairs of jobs issued back to back, dense and 2:4, 5 seeds:
   a chained pair (the second job reads the first's output), a "tail" pair
   (the second job's first operand row is the *last* row the first job writes
-  back, so it would be read stale without the guard), and an independent pair
-  (no stall allowed, and the pair must take fewer cycles than two single jobs).
+  back), and an independent pair (no stall allowed, and the pair must save at
+  least 150 cycles over two single jobs, which needs the double-buffered
+  operands: `-DSINGLE_OPERAND_BUFFER` fails it).
 - **accelerator_top_tb:** the same A×B run through the sparse path (compressed)
   and the dense path (expanded); both must match each other and a golden
   model, including a random case.
@@ -589,7 +591,62 @@ dense and 2:4 per image grows: digits, 360 images, 3,973 / 2,638 → 3,661 /
 Area: +2,510 µm² (+1.1%, 232,321 → 234,831 µm², yosys-slang + Nangate45, no
 buffering) for the write-back parameter registers, the queue entry and the
 range comparators. Timing has not been re-run yet.
-Write-up: [job queue and background write-back](docs/results/2026-11-28-job-queue-background-writeback.md) (results log, 2026-11-28). An earlier loader/compute optimisation pass (tag `opt-v1`) took the
+Write-up: [job queue and background write-back](docs/results/2026-11-28-job-queue-background-writeback.md) (results log, 2026-11-28).
+
+### Double-buffered operands
+
+With the queue, only the write-back overlapped; the next job's descriptor
+fetch and DMA still waited for the previous compute. Now each subsystem has
+two operand buffers (the dense scratchpad banks A and B hold two tiles; the
+2:4 path has two sets of operand registers), and the scheduler has two
+stages:
+
+- **Load stage:** fetch the next descriptor, dispatch it, DMA its operands
+  into the free buffer. This runs while the previous job computes.
+- **Compute stage:** a loaded job starts computing one cycle after the
+  previous compute ends, then hands its results to the write-back engine.
+
+At most one job is in each stage, so two buffers per subsystem are enough.
+Computes stay in order. The read-after-write guard now also covers the job
+that is still computing: a job that reads an earlier job's output waits until
+that output has been written back, so dependent jobs don't overlap (in
+`overlap_tb` the chained second job waits 618 cycles, dense). The next job's
+compute writes into the result array the write-back is still reading. Both
+go in row-major order and the write-back reads one element per cycle, so it
+stays ahead; an assertion checks every result write.
+
+Measured in simulation (VERIFIED-HERE):
+
+| | dense | 2:4 |
+|---|---|---|
+| one job on its own | 766 | 502 |
+| second independent job issued behind it (queue only → double-buffered) | +709 → +582 | +442 → +327 |
+| two-job pair, total | 1,478 → 1,348 | 944 → 829 |
+
+Accelerator-busy cycles for 16 images (2 batches):
+
+| | queue only | double-buffered | change |
+|---|---|---|---|
+| digits, τ 0.85 | 41,354 | 32,120 | −22.3% |
+| Fashion-MNIST, all dense | 153,264 | 126,080 | −17.7% |
+| Fashion-MNIST, 81 of 108 tiles 2:4 | 110,010 | 84,770 | −22.9% |
+
+CPU test program: 2,628 → 2,493 cycles.
+
+Steady state, a job costs its compute plus about one cycle (581 dense, 326
+2:4) whenever its load (97 / 88 cycles) fits under the previous compute, which
+it always does. The compiler's cycle model (`nncompile.batch_cycles`) is now a
+small two-stage pipeline model with constants from a trace; it matches the
+chip exactly on the runs above. It predicts the digits sweep's
+accelerator-busy cycles per image going from 3,553 / 2,218 (dense / all 2:4)
+to 2,933 / 1,657 (PREDICTED until the sweep is re-run), which is 1.77× between
+dense and all-2:4.
+
+Area: 234,831 → 302,656 µm² (+67,825, +28.9%; yosys-slang + Nangate45, no
+buffering): the two 128-word operand banks (+43k) and the second set of 2:4
+operand registers with its selection mux (+23k). That is more than the
++40–60k estimated beforehand. Timing not re-run.
+Write-up: [double-buffered operands](docs/results/2026-11-28-operand-double-buffering.md) (results log, 2026-11-28). An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
 Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-up](docs/results/2026-11-28-sparse-operand-capture.md) (results log, 2026-11-28).
 
@@ -639,9 +696,11 @@ for timing), `sh scripts/synth_nangate.sh descriptor_fetch_unit 10`,
   `FLAG_ACCUMULATE`; larger M/N as more descriptors (no hardware tiling loop yet).
 - Accumulation is 32-bit and wraps (no saturation).
 - The CPU can't touch the shared memory until the accelerator is idle (it
-  stalls). The job queue is one deep and operands are not double-buffered yet,
-  so a queued job's DMA still waits for the previous compute to finish; only
-  the write-back overlaps.
+  stalls). The job queue is one deep; dependent jobs (one reads the other's
+  output) don't overlap; the result arrays are single copies (the write-back
+  stays ahead of the next compute by construction, checked by an assertion).
+- A descriptor is one 8×8 tile; the double-buffered dense scheduler no longer
+  loops over tiles (an assertion reports a multi-tile descriptor).
 - Write-back stores the low 32 bits of each result (no saturation yet).
 - The shared data memory is a behavioural model (not synthesisable;
   black-boxed in synthesis).

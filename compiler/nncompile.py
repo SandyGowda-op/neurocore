@@ -177,15 +177,24 @@ def program(nbatch):
     return p
 
 # ---------------------------------------------------------------- predicted cycles (from measured per-job costs)
-JOB_CYCLES = {(0, 0): 771, (1, 0): 504}          # (sparse, -) -> cycles of a write-back job run on its own (profile_tb;
-                                                 # was 890 / 674 before the one-beat-per-cycle scratchpad write, then
-                                                 # 771 / 570 before 2:4 operands were captured during the DMA)
-# Job queue + background write-back: a job issued behind another starts while the
-# previous write-back is still running, hiding QUEUE_OVERLAP cycles of it. If the
-# job reads memory that write-back is writing, it first waits RAW_WAIT cycles.
-QUEUE_OVERLAP = 62                               # measured: overlap_tb, nn_tb launch-to-launch 709 / 442
-RAW_WAIT      = 37                               # measured: overlap_tb chained pairs
-BUSY_EDGE     = -2                               # accel_idle counts from the cycle after the first START
+JOB_CYCLES = {(0, 0): 766, (1, 0): 502}          # (sparse, -) -> cycles of a write-back job run on its own (profile_tb
+                                                 # total; earlier 890 / 674, then 771 / 570, then 771 / 504 as the DMA,
+                                                 # the 2:4 start-up and the job sequencing were changed)
+# Pipeline timing (measured: nn_tb trace, overlap_tb pairs). Each job is loaded
+# (descriptor fetch, dispatch, DMA into a free operand buffer) while the previous
+# job computes; its compute starts one cycle after both its load and the
+# previous compute are done; its write-back runs in the background.
+#   first load starts START_LAT cycles after the accelerator leaves idle;
+#   the next load starts FETCH_GAP cycles after a job enters the compute stage;
+#   LOAD = select -> operands loaded; COMPUTE = compute-stage cycles;
+#   a write-back ends WB_LEN cycles after its compute; the accelerator is idle
+#   TAIL cycles after the last compute.
+# A job whose operands overlap a pending result (the job computing, or a
+# write-back in flight) is held at select until that write-back has ended.
+START_LAT, FETCH_GAP, WB_LEN, TAIL = 22, 27, 64, 65
+LOAD    = {0: 97, 1: 88}                         # dense, 2:4
+COMPUTE = {0: 581, 1: 326}
+assert all(START_LAT + LOAD[k] + 1 + COMPUTE[k] + TAIL == JOB_CYCLES[(k, 0)] for k in (0, 1))
 
 def _ranges(d):
     w = d["words"]
@@ -194,17 +203,18 @@ def _ranges(d):
     return src, (w[3], 8 * sc)
 
 def batch_cycles(descs):
-    """Accelerator-busy cycles for one batch: all jobs issued back to back."""
-    total, prev_dst = 0, None                    # prev_dst: range the previous job writes back, if any
+    """Accelerator-busy cycles for one batch of write-back jobs issued back to back."""
+    sel, prev_cd, pending = START_LAT, None, []  # pending: (dst range, write-back end)
     for d in descs:
-        total += JOB_CYCLES[(d["sparse"], 0)]
-        if prev_dst:
-            total -= QUEUE_OVERLAP
-            src, _ = _ranges(d)
-            if any(a < prev_dst[0] + prev_dst[1] and prev_dst[0] < a + n for a, n in src):
-                total += RAW_WAIT
-        prev_dst = _ranges(d)[1] if d["words"][7] & (F_WB | F_ACC | F_RELU) else None
-    return total + BUSY_EDGE
+        src, dst = _ranges(d)
+        for (lo, n), wb_end in pending:
+            if wb_end > sel and any(a < lo + n and lo < a + m for a, m in src):
+                sel = wb_end                     # read-after-write-back guard
+        ho = max(sel + LOAD[d["sparse"]], prev_cd if prev_cd is not None else 0) + 1
+        prev_cd = ho + COMPUTE[d["sparse"]]
+        pending = [p for p in pending if p[1] > ho] + [(dst, prev_cd + WB_LEN)]
+        sel = ho + FETCH_GAP
+    return prev_cd + TAIL
 
 def main():
     model_path, out = sys.argv[1], sys.argv[2]
@@ -233,7 +243,7 @@ def main():
     info = (f"model {os.path.basename(model_path)}  tau {model['tau']}\n"
             f"images {8 * nbatch} ({nbatch} batches)  2:4 tiles {nsp}/40\n"
             f"reference accuracy {acc * 100:.2f}%  (train.py int8: {model['acc_int8'] * 100:.2f}%)\n"
-            f"PREDICTED accelerator cycles {pred_cyc} ({pred_cyc / (8 * nbatch):.0f}/image, from per-job costs + queue overlap)\n")
+            f"PREDICTED accelerator cycles {pred_cyc} ({pred_cyc / (8 * nbatch):.0f}/image, from the load / compute pipeline model)\n")
     open(os.path.join(out, "nn_info.txt"), "w").write(info)
     print(info, end="")
 
