@@ -177,7 +177,8 @@ def program(nbatch):
     return p
 
 # ---------------------------------------------------------------- predicted cycles (from measured per-job costs)
-JOB_CYCLES = {(0, 0): 890, (1, 0): 674}          # (sparse, -) -> cycles of a write-back job (accumulate_tb/relu_tb)
+JOB_CYCLES = {(0, 0): 771, (1, 0): 570}          # (sparse, -) -> cycles of a write-back job (profile_tb; was 890 / 674
+                                                 # before the one-beat-per-cycle scratchpad write)
 
 def main():
     model_path, out = sys.argv[1], sys.argv[2]

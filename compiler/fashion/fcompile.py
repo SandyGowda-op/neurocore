@@ -167,7 +167,7 @@ def main():
     open(os.path.join(out, "nn_layout.txt"), "w").write(
         f"+NIMG={8 * nbatch} +NDESC={len(descs)} +NCHUNK={nchunk} +OUT_OFF={L['OUT']} +PACKED\n")
     nsp = sum(d["sparse"] for d in descs)
-    pred = nbatch * sum(890 if not d["sparse"] else 674 for d in descs)
+    pred = nbatch * sum(771 if not d["sparse"] else 570 for d in descs)   # per-job cost, profile_tb
     info = (f"model {os.path.basename(model_path)}  policy {model['policy']}  2:4 tiles {nsp}/{len(descs)}\n"
             f"images {8 * nbatch} ({nbatch} batches, {nchunk} chunks of {bpc})\n"
             f"reference accuracy {acc * 100:.2f}% on these images (10k test set: {model['acc_test_10k'] * 100:.2f}%)\n"

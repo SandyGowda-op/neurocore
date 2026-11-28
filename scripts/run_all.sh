@@ -138,6 +138,14 @@ s=$(sh scripts/run_fashion.sh compiler/models/fashion_accuracy_081.json 2 2>&1)
 r=$(echo "$s" | grep -q "NN RESULT: PASS" && echo PASS || echo FAIL)
 check "Fashion-MNIST on chip, 16 images bit-exact vs reference" PASS "$r"
 
+# 5g. job phase profile: DMA throughput (scratchpad takes one 64-bit beat per cycle)
+sh scripts/run_tb.sh profile_tb >/dev/null 2>&1
+r=$(grep -q "PROFILE RESULT: PASS" results/profile_tb.log && echo PASS || echo FAIL)
+check "DMA throughput: < 2 cycles per beat, dense and 2:4" PASS "$r"
+DEFS="-DSPAD_SERIAL_WRITE" sh scripts/run_tb.sh profile_tb >/dev/null 2>&1
+r=$(grep -q "PROFILE RESULT: PASS" results/profile_tb.log && echo PASS || echo FAIL)
+check "  neg. control: serial scratchpad write (3 cycles/beat)" FAIL "$r"
+
 # 6. random-matrix sweep through the full system
 if [ "$SEEDS" -gt 0 ]; then
   sh scripts/run_random_sweep.sh "$SEEDS" >/dev/null 2>&1
