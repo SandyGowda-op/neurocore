@@ -158,6 +158,13 @@ s=$(sh scripts/run_fashion.sh compiler/models/fashion_accuracy_081.json 2 2>&1)
 r=$(echo "$s" | grep -q "NN RESULT: PASS" && echo PASS || echo FAIL)
 check "Fashion-MNIST on chip, 16 images bit-exact vs reference" PASS "$r"
 
+# cycle-budget compiler output: chip cycles must equal the prediction and fit the budget (5000/image)
+s=$(sh scripts/run_fashion.sh compiler/models/fashion_budget_accuracy_5000.json 2 2>&1)
+pred=$(echo "$s" | sed -n 's/^PREDICTED accelerator cycles \([0-9]*\).*/\1/p')
+busy=$(echo "$s" | sed -n 's/.*accel_busy \([0-9]*\).*/\1/p')
+r=FAIL; echo "$s" | grep -q "NN RESULT: PASS" && [ -n "$busy" ] && [ "$busy" = "$pred" ] && [ "$busy" -le 80000 ] && r=PASS
+check "cycle budget 5000/image: chip = model, within budget" PASS "$r" "busy $busy, predicted $pred, budget 80000"
+
 # 5g. job phase profile: DMA throughput (scratchpad takes one 64-bit beat per cycle)
 sh scripts/run_tb.sh profile_tb >/dev/null 2>&1
 r=$(grep -q "PROFILE RESULT: PASS" results/profile_tb.log && echo PASS || echo FAIL)

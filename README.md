@@ -32,6 +32,7 @@ fewer), at 95.8% accuracy vs 96.4%**, a difference of 2 images out of 360
 - [CPU instruction set](#cpu-instruction-set)
 - [Digit recognition, end to end](#digit-recognition-end-to-end)
 - [Fashion-MNIST: which tiles should go 2:4?](#fashion-mnist-which-tiles-should-go-24)
+  - [Cycle-budget compiler](#cycle-budget-compiler)
 - [Performance](#performance)
 - [Area and timing](#area-and-timing)
 - [Known limits](#known-limits)
@@ -145,12 +146,13 @@ RV32I ALU + branches vs reference (argmax + 50 random)     ok (PASS)
 digits MLP on chip, 16 images bit-exact vs reference       ok (PASS)
   neg. control: digits MLP with ReLU disabled              ok (FAIL)
 Fashion-MNIST on chip, 16 images bit-exact vs reference    ok (PASS)
+cycle budget 5000/image: chip = model, within budget       ok (PASS, busy 79652, predicted 79652, budget 80000)
 DMA < 2 cycles/beat; compute start-up <= 8 cycles          ok (PASS)
   neg. control: serial scratchpad write (3 cycles/beat)    ok (FAIL)
   neg. control: 2:4 operands copied after the DMA (69 cycles) ok (FAIL)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
 ----
-checks as expected: 45   mismatches: 0
+checks as expected: 46   mismatches: 0
 ```
 
 What the system-level tests do:
@@ -480,6 +482,46 @@ published MD5s; the data isn't committed.
 
 Full write-up, with how this relates to published work (PATCH, SparseGPT,
 SpenseGPT): [results log, 2026-11-28](docs/results/2026-11-28-fashion-tile-policy.md).
+
+### Cycle-budget compiler
+
+`compiler/fashion/budget.py` turns a time budget into a network that meets it.
+Give it a budget in accelerator cycles per image (or µs at a clock, default
+220 MHz); it walks the accuracy-aware tile order, compiles each candidate tile
+set, and runs the pipeline cycle model on its real descriptor list. It takes
+the fewest 2:4 tiles that fit, then fine-tunes with those masks, quantises,
+and writes a model the chip runs:
+
+```
+python3 compiler/fashion/budget.py --cycles 5000      # or: --us 22.7 [--mhz 220] [--policy magnitude] [--no-finetune]
+python3 compiler/fashion/budget.py --curve            # cycles per image for 0..108 2:4 tiles
+sh scripts/run_fashion.sh compiler/models/fashion_budget_accuracy_5000.json 2
+```
+
+Chip runs (16 images, bit-exact, seed 0; the retrained tile orders are
+identical to the policy study's):
+
+| budget, cycles/image (µs @ 220 MHz) | 2:4 tiles | predicted | chip (accelerator busy) | 10k test accuracy |
+|---|---|---|---|---|
+| 7,000 (31.8) | 28 | 6,987.5 | 6,987.5 | 86.74% |
+| 6,000 (27.3) | 59 | 5,999.4 | 5,999.4 | 86.68% |
+| 5,000 (22.7) | 91 | 4,978.2 | 4,978.2 | 86.85% |
+| 5,000, no fine-tune, accuracy-aware | 91 | 4,978.2 | 4,978.2 | 84.58% |
+| 5,000, no fine-tune, magnitude | 91 | 4,978.2 | 4,978.2 | 77.13% |
+
+All dense is 7,880 cycles/image, all 2:4 4,436. Each tile switched to 2:4
+saves about 32 cycles per image (255 per batch of 8). The regression checks
+the 5,000 model: chip cycles equal to the prediction and within the budget.
+
+What this shows, honestly: with fine-tuning, accuracy in this network hardly
+depends on how many tiles are 2:4, so the budget costs almost nothing. Without
+fine-tuning (one-shot deployment), choosing the tiles by validation loss keeps
+7.5 points more accuracy than choosing by weight magnitude at the same budget.
+The budget covers accelerator-busy cycles; the CPU's argmax and descriptor
+patching add about 174 cycles per image on top. With every tile the same size,
+the budget maps to a tile count; the model matters once tiles differ, and when
+a change in the hardware (such as a wider MAC array) shifts the costs.
+Write-up: [cycle-budget compiler](docs/results/2026-11-29-cycle-budget-compiler.md) (results log, 2026-11-29).
 
 ## Performance
 
