@@ -147,12 +147,20 @@ digits MLP on chip, 16 images bit-exact vs reference       ok (PASS)
   neg. control: digits MLP with ReLU disabled              ok (FAIL)
 Fashion-MNIST on chip, 16 images bit-exact vs reference    ok (PASS)
 cycle budget 5000/image: chip = model, within budget       ok (PASS, busy 79652, predicted 79652, budget 80000)
+8 lanes: accelerator_top_tb                                ok (PASS)
+8 lanes: writeback_tb                                      ok (PASS)
+8 lanes: accumulate_tb                                     ok (PASS)
+8 lanes: relu_tb                                           ok (PASS)
+8 lanes: overlap_tb                                        ok (PASS)
+  neg. control: 8 lanes, no read-after-write-back guard    ok (FAIL)
+8 lanes: model_tau0.85, bit-exact, chip = model            ok (PASS, busy 9690)
+8 lanes: fashion_accuracy_081, bit-exact, chip = model     ok (PASS, busy 25830)
 DMA < 2 cycles/beat; compute start-up <= 8 cycles          ok (PASS)
   neg. control: serial scratchpad write (3 cycles/beat)    ok (FAIL)
   neg. control: 2:4 operands copied after the DMA (69 cycles) ok (FAIL)
 random sweep (50 seeds)                                    ok (PASS, 50 passed, 0 failed)
 ----
-checks as expected: 46   mismatches: 0
+checks as expected: 54   mismatches: 0
 ```
 
 What the system-level tests do:
@@ -689,7 +697,49 @@ buffering): the two 128-word operand banks (+43k) and the second set of 2:4
 operand registers with its selection mux (+23k). That is more than the
 +40–60k estimated beforehand. With `BUFFER=1`: 245,478 → 306,364 µm² (+24.8%),
 worst slack +5.465 ns at 10 ns, ≈220 MHz pre-layout, unchanged.
-Write-up: [double-buffered operands](docs/results/2026-11-28-operand-double-buffering.md) (results log, 2026-11-28). An earlier loader/compute optimisation pass (tag `opt-v1`) took the
+Write-up: [double-buffered operands](docs/results/2026-11-28-operand-double-buffering.md) (results log, 2026-11-28).
+
+### 8 MAC lanes (build option): when compute stops being the bottleneck
+
+Each subsystem had one MAC unit, so an 8×8×8 dense tile took 512 cycles of
+multiply-accumulates. `-DWIDE_MAC` builds 8 lanes per subsystem instead: one
+row of C per pass, lane j accumulating column j. The dense engine reads a
+whole 8-word row of B per cycle (a wide read port on bank B); the 2:4 engine
+already has its operands in registers. The default build stays 1 lane; the
+regression runs the functional tests and both NN demos in both builds.
+
+| accelerator-busy cycles, 16 images | 1 lane | 8 lanes | speedup |
+|---|---|---|---|
+| single job, dense / 2:4 | 766 / 502 | 269 / 222 | 2.8× / 2.3× |
+| digits, all dense | 46,928 | 10,288 | 4.6× |
+| digits, all 2:4 | 26,510 | 9,492 | 2.8× |
+| Fashion-MNIST, all dense | 126,080 | 27,288 | 4.6× |
+| Fashion-MNIST, all 2:4 | 70,982 | 25,268 | 2.8× |
+
+With 8 lanes the compute (84 dense, 46 2:4) is shorter than loading the next
+job's operands (about 116 cycles between loads), so every job is load-bound,
+and dense and 2:4 load almost the same bytes: the activations (B) are dense
+either way, only the weights shrink. **The 2:4 advantage drops from 1.77× to
+1.08×** (digits, all dense vs all 2:4, accelerator cycles). In the budget
+compiler's terms, one more 2:4 tile saves about 32 cycles per image with 1
+lane and about 1.1 with 8 lanes (`budget.py --curve --wide`).
+
+This is the expected result for a load-bound design: 2:4 sparsity only helps
+speed if it also cuts the bytes moved, for example compressed weight transfers
+or keeping weights resident across images.
+
+New hazard: the 8-lane 2:4 engine stores 8 results every 5 cycles, faster than
+the write-back reads them, so a 2:4 compute does not start while a 2:4
+write-back is in flight (a hard guard in the scheduler; with today's timings it
+never has to wait). The cycle model (`nncompile.batch_cycles`, now also
+modelling write-back engine contention) matches the chip exactly in both
+builds.
+
+Area: 302,656 → 434,433 µm² (+43.5%; yosys-slang + Nangate45, unbuffered):
+the dense engine 74.7k, the 2:4 engine 100.1k. Timing not run for this build.
+Write-up: [8 MAC lanes](docs/results/2026-11-29-eight-mac-lanes.md) (results log, 2026-11-29).
+
+An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
 Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-up](docs/results/2026-11-28-sparse-operand-capture.md) (results log, 2026-11-28).
 

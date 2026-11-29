@@ -1,8 +1,9 @@
 # 2026-11-29: cycle-budget compiler (Fashion-MNIST)
 
-**Status:** VERIFIED-HERE: run in the development environment (Icarus Verilog
-12.0, numpy 2.x). Not yet re-run on the author's machine; when it is, this line
-becomes MEASURED with the commit hash.
+**Status:** MEASURED on the author's machine: regression 46/46 (including the
+5,000-budget chip run: cycles = prediction, within budget) and `--curve`
+identical to the table below. **Commit:** `4bd6ebe`. The other four budget
+points were run in the development environment.
 **Follows:** [Fashion tile policy](2026-11-28-fashion-tile-policy.md) and
 [double-buffered operands](2026-11-28-operand-double-buffering.md), whose
 pipeline cycle model matches the chip exactly.

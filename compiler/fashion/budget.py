@@ -15,6 +15,7 @@ and running the model on its real descriptor list, not from a per-tile rule.
   python3 compiler/fashion/budget.py --cycles 9000
   python3 compiler/fashion/budget.py --us 40 [--mhz 220] [--policy magnitude] [--no-finetune]
   python3 compiler/fashion/budget.py --curve           # cycles for every 2:4 count, no training
+  add --wide for the 8-lane build (-DWIDE_MAC; run it with DEFS=-DWIDE_MAC)
 
 Writes models/fashion_budget_<policy>_<cycles>.json; then
   sh scripts/run_fashion.sh compiler/models/fashion_budget_<...>.json 2
@@ -36,11 +37,11 @@ MDIR = os.path.join(HERE, "..", "models")
 CACHE = os.path.join(MDIR, "fashion_budget_cache.npz")
 NBATCH = 2                                       # cycles per image are the same for any batch count
 
-def base_and_orders(data):
+def base_and_orders(data=None):
     if os.path.exists(CACHE):
         c = np.load(CACHE)
         return (c["W1"], c["W2"]), {p: [tuple(int(x) for x in t) for t in c[p]] for p in ("accuracy", "magnitude")}
-    Xtr, ytr, Xva, yva = data[:4]
+    Xtr, ytr, Xva, yva = (data or tf.load())[:4]
     rng = np.random.default_rng(0)               # exactly train_fashion.py, seed 0
     W1 = rng.normal(0, np.sqrt(2 / tf.D_IN), (tf.D_PAD, tf.D_H)); W1[tf.D_IN:] = 0.0
     W2 = rng.normal(0, np.sqrt(2 / tf.D_H), (tf.D_H, tf.D_OUT))
@@ -50,13 +51,15 @@ def base_and_orders(data):
     np.savez(CACHE, W1=base[0], W2=base[1], **{p: np.array(o) for p, o in orders.items()})
     return base, orders
 
+WIDE = None                                      # None: follow DEFS; --wide / --narrow override
+
 def cycles_per_image(sparse, test):
     """Accelerator-busy cycles per image for this 2:4 tile set (compile + pipeline model)."""
     f1, f2 = tf.flags(sparse)
     dummy = {"W1": [[0] * tf.D_H for _ in range(tf.D_PAD)], "W2": [[0] * tf.D_OUT for _ in range(tf.D_H)],
              "flags1": f1, "flags2": f2}
     descs = build(dummy, test, NBATCH)[5]
-    return NBATCH * batch_cycles(descs) / (8 * NBATCH)
+    return NBATCH * batch_cycles(descs, WIDE) / (8 * NBATCH)
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -67,12 +70,15 @@ def main():
     ap.add_argument("--mhz", type=float, default=220.0)
     ap.add_argument("--policy", choices=("accuracy", "magnitude"), default="accuracy")
     ap.add_argument("--no-finetune", action="store_true")
+    ap.add_argument("--wide", action="store_true", help="cost the 8-lane build (-DWIDE_MAC)")
     a = ap.parse_args()
+    global WIDE
+    WIDE = True if a.wide else None
 
     test = json.load(open(os.path.join(MDIR, "fashion_chip_test.json")))
     if a.curve:
         # the curve depends only on how many tiles of each layer are 2:4; use the accuracy order
-        data = tf.load(); _, orders = base_and_orders(data)
+        _, orders = base_and_orders()            # cached orders: no training data needed
         print(f"{'2:4 tiles':>9} {'cycles/image':>12} {'us @ %.0f MHz' % a.mhz:>14}")
         for n in range(0, 109, 9):
             c = cycles_per_image(orders["accuracy"][:n], test)
@@ -95,7 +101,7 @@ def main():
     acc_chip = r["acc_noft_chip_subset"] if a.no_finetune else r["acc_chip_subset"]
     acc_test = r["acc_no_finetune"] if a.no_finetune else r["acc_test"]
     f1, f2 = tf.flags(sparse)
-    tag = f"{a.policy}{'_noft' if a.no_finetune else ''}_{int(budget)}"
+    tag = f"{a.policy}{'_noft' if a.no_finetune else ''}{'_wide' if a.wide else ''}_{int(budget)}"
     out = os.path.join(MDIR, f"fashion_budget_{tag}.json")
     json.dump({"policy": f"budget_{a.policy}" + ("_noft" if a.no_finetune else ""), "n_sparse": n, "seed": 0,
                "budget_cycles_per_image": budget, "pred_cycles_per_image": pred,

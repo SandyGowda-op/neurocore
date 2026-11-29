@@ -165,6 +165,25 @@ busy=$(echo "$s" | sed -n 's/.*accel_busy \([0-9]*\).*/\1/p')
 r=FAIL; echo "$s" | grep -q "NN RESULT: PASS" && [ -n "$busy" ] && [ "$busy" = "$pred" ] && [ "$busy" -le 80000 ] && r=PASS
 check "cycle budget 5000/image: chip = model, within budget" PASS "$r" "busy $busy, predicted $pred, budget 80000"
 
+# 8 MAC lanes per subsystem (-DWIDE_MAC, a separate build: the default stays 1 lane).
+# Same functional checks; cycles must equal the pipeline model's 8-lane prediction.
+W="-DWIDE_MAC"
+for tb in accelerator_top_tb writeback_tb accumulate_tb relu_tb overlap_tb; do
+  DEFS="$W" sh scripts/run_tb.sh $tb >/dev/null 2>&1
+  r=$(grep -qE "RESEARCH RUN : PASS|: PASS$|RESULT: PASS" results/$tb.log && ! grep -qE "\[FAIL\]|TIMEOUT|error:|overwritten before" results/$tb.log && echo PASS || echo FAIL)
+  check "8 lanes: $tb" PASS "$r"
+done
+DEFS="$W -DNO_WB_RAW_GUARD" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
+r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo PASS || echo FAIL)
+check "  neg. control: 8 lanes, no read-after-write-back guard" FAIL "$r"
+for m in compiler/models/model_tau0.85.json:run_nn compiler/models/fashion_accuracy_081.json:run_fashion; do
+  s=$(DEFS="$W" sh scripts/${m#*:}.sh ${m%%:*} 2 2>&1)
+  pred=$(echo "$s" | sed -n 's/^PREDICTED accelerator cycles \([0-9]*\).*/\1/p')
+  busy=$(echo "$s" | sed -n 's/.*accel_busy \([0-9]*\).*/\1/p')
+  r=FAIL; echo "$s" | grep -q "NN RESULT: PASS" && [ -n "$busy" ] && [ "$busy" = "$pred" ] && r=PASS
+  check "8 lanes: $(basename ${m%%:*} .json), bit-exact, chip = model" PASS "$r" "busy $busy"
+done
+
 # 5g. job phase profile: DMA throughput (scratchpad takes one 64-bit beat per cycle)
 sh scripts/run_tb.sh profile_tb >/dev/null 2>&1
 r=$(grep -q "PROFILE RESULT: PASS" results/profile_tb.log && echo PASS || echo FAIL)

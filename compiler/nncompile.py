@@ -193,8 +193,10 @@ JOB_CYCLES = {(0, 0): 766, (1, 0): 502}          # (sparse, -) -> cycles of a wr
 # write-back in flight) is held at select until that write-back has ended.
 START_LAT, FETCH_GAP, WB_LEN, TAIL = 22, 27, 64, 65
 LOAD    = {0: 97, 1: 88}                         # dense, 2:4
-COMPUTE = {0: 581, 1: 326}
+COMPUTE = {0: 581, 1: 326}                       # 1 MAC lane per subsystem (default build)
+COMPUTE_WIDE = {0: 84, 1: 46}                    # -DWIDE_MAC: 8 lanes
 assert all(START_LAT + LOAD[k] + 1 + COMPUTE[k] + TAIL == JOB_CYCLES[(k, 0)] for k in (0, 1))
+WIDE = "WIDE_MAC" in os.environ.get("DEFS", "")  # the run scripts pass the build's defines in DEFS
 
 def _ranges(d):
     w = d["words"]
@@ -202,19 +204,33 @@ def _ranges(d):
     src = [(w[0], 8 * sa), (w[1], 8 * sb)] + ([(w[2], 64)] if d["sparse"] else [])
     return src, (w[3], 8 * sc)
 
-def batch_cycles(descs):
-    """Accelerator-busy cycles for one batch of write-back jobs issued back to back."""
-    sel, prev_cd, pending = START_LAT, None, []  # pending: (dst range, write-back end)
+def batch_cycles(descs, wide=None):
+    """Accelerator-busy cycles for one batch of write-back jobs issued back to back.
+    Event model: a job's load starts at `sel`; it enters the compute stage at `ho`
+    once loaded and the stage is free; its write-back launches at `wl` when the
+    compute is done and the write-back engine is free (busy WB_LEN + 1 cycles)."""
+    wide = WIDE if wide is None else wide
+    comp = COMPUTE_WIDE if wide else COMPUTE
+    sel, prev_wl, wb_free, last_sp_free = START_LAT, None, 0, 0
+    pending = []                                 # (dst range, write-back end) for the guard
     for d in descs:
+        sp = d["sparse"]
         src, dst = _ranges(d)
         for (lo, n), wb_end in pending:
             if wb_end > sel and any(a < lo + n and lo < a + m for a, m in src):
                 sel = wb_end                     # read-after-write-back guard
-        ho = max(sel + LOAD[d["sparse"]], prev_cd if prev_cd is not None else 0) + 1
-        prev_cd = ho + COMPUTE[d["sparse"]]
-        pending = [p for p in pending if p[1] > ho] + [(dst, prev_cd + WB_LEN)]
+        ready = max(sel + LOAD[sp], prev_wl if prev_wl is not None else 0)
+        if wide and sp:
+            ready = max(ready, last_sp_free - 1) # 8-lane 2:4: no compute while a 2:4 write-back reads
+        ho = ready + 1
+        cd = ho + comp[sp]
+        wl = max(cd, wb_free)                    # write-back launch (engine free)
+        wb_free = wl + WB_LEN + 1
+        if sp: last_sp_free = wb_free
+        pending = [p for p in pending if p[1] > ho] + [(dst, wl + WB_LEN)]
+        prev_wl = wl
         sel = ho + FETCH_GAP
-    return prev_cd + TAIL
+    return wb_free
 
 def main():
     model_path, out = sys.argv[1], sys.argv[2]
