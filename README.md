@@ -735,8 +735,11 @@ never has to wait). The cycle model (`nncompile.batch_cycles`, now also
 modelling write-back engine contention) matches the chip exactly in both
 builds.
 
-Area: 302,656 → 434,433 µm² (+43.5%; yosys-slang + Nangate45, unbuffered):
-the dense engine 74.7k, the 2:4 engine 100.1k. Timing not run for this build.
+Digits sweep (360 images, cycles per image incl. CPU): dense 3,041 → 751,
+all 2:4 1,765 → 702, so dense ÷ 2:4 goes from 1.72× to 1.07×. With
+`BUFFER=1`: 306,364 → 448,765 µm² (+46.5%), worst slack +4.381 ns at 10 ns,
+≈178 MHz pre-layout (was ≈220). At those clocks a dense image takes 4.2 µs
+instead of 13.8 µs.
 Write-up: [8 MAC lanes](docs/results/2026-11-29-eight-mac-lanes.md) (results log, 2026-11-29).
 
 An earlier loader/compute optimisation pass (tag `opt-v1`) took the

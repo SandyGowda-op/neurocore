@@ -1,8 +1,7 @@
 # 2026-11-29: 8 MAC lanes per subsystem (build option)
 
-**Status:** VERIFIED-HERE: run in the development environment (Icarus Verilog
-12.0 and 14.0 devel; YoWASP yosys 0.71 with yosys-slang). Not yet re-run on the
-author's machine; when it is, this line becomes MEASURED with the commit hash.
+**Status:** MEASURED on the author's machine (regression 54/54 and 31/31, 8-lane
+digits sweep, `BUFFER=1` synthesis). **Commit:** `a4681f7`; neurocore-accel `1160ca8`.
 **Follows:** [double-buffered operands](2026-11-28-operand-double-buffering.md).
 There a job behind another cost its compute plus one cycle (581 dense, 326
 2:4), because each subsystem had a single MAC unit: the design was compute-bound.
@@ -56,17 +55,34 @@ the chip in every run:
 **2:4 advantage (all dense ÷ all 2:4, accelerator cycles):** digits 1.77× → 1.08×;
 Fashion 1.78× → 1.08×.
 
-Digits per image, PREDICTED by the model for the 360-image sweep (accelerator
-cycles): dense 2,933 → 643, τ 0.85 2,008 → 606, all 2:4 1,657 → 593.
+Digits sweep, 360 images, cycles per image (CPU included), all 360/360
+bit-exact, accuracy unchanged (`DEFS=-DWIDE_MAC sh scripts/run_nn_sweep.sh`):
+
+| τ | 2:4 tiles | 1 lane | 8 lanes | speedup |
+|---|---|---|---|---|
+| (dense) | 0/40 | 3,041 | 751 | 4.05× |
+| 0.95 | 1/40 | 3,009 | 750 | 4.01× |
+| 0.92 | 2/40 | 2,978 | 744 | 4.00× |
+| 0.90 | 9/40 | 2,754 | 736 | 3.74× |
+| 0.88 | 15/40 | 2,562 | 730 | 3.51× |
+| 0.85 | 29/40 | 2,116 | 714 | 2.96× |
+| 0.80 | 38/40 | 1,829 | 704 | 2.60× |
+| 0 (all 2:4) | 40/40 | 1,765 | 702 | 2.51× |
+
+Dense ÷ all-2:4 per image: 1.72× → 1.07×.
 
 Budget compiler (`budget.py --curve --wide`): the whole range is 1,705.5 (all
 dense) to 1,579.2 (all 2:4) cycles per image, about 1.1 cycles saved per tile
 switched to 2:4 (1 lane: 32).
 
-**Area** (yosys-slang + Nangate45, unbuffered): 302,656 → 434,433 µm² (+131,777,
-+43.5%). Dense engine 4.0k + MAC 8.8k → 74.7k; 2:4 engine 33.9k (incl. its MAC)
-→ 100.1k. Accelerator-busy cycles per µm² improve about 3.2× for dense
-networks and 1.9× for all-2:4 ones. Timing not run for this build.
+**Area and timing** (`BUFFER=1`, author's machine): 306,364 → 448,765 µm²
+(+46.5%); worst slack at 10 ns +5.465 → +4.381 ns, so ≈220 → ≈178 MHz
+pre-layout (the 8 parallel multipliers). Unbuffered (here): 302,656 → 434,433
+µm²; dense engine 4.0k + MAC 8.8k → 74.7k, 2:4 engine 33.9k → 100.1k.
+
+Wall-clock per image at those clocks (pre-layout): dense 3,041 cycles @ 220 MHz
+= 13.8 µs → 751 @ 178 MHz = 4.2 µs (3.3×); all 2:4 8.0 → 3.9 µs (2.0×). Per
+unit area: about 2.2× (dense) and 1.4× (all 2:4) better.
 
 ## Reading
 
@@ -95,8 +111,7 @@ build's checks are unchanged.
   asserted); all descriptors are.
 - The 8-lane 2:4 write-back guard has no failing negative control: with these
   timings it never waits.
-- No timing run for the 8-lane build; the 8 parallel 32×32 multipliers are the
-  likely critical path.
+- Clock drops ≈220 → ≈178 MHz pre-layout; the multipliers are not pipelined.
 - Load-bound now: the next step for speed is the operand traffic, not the MACs.
 
 ## Reproduce
