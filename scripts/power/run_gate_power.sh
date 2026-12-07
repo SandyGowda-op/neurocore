@@ -23,21 +23,23 @@ PKGS=$(find $ROOT/src -name '*_pkg.sv' | sort)
 cd $W
 if [ ! -x obj_dir/pt ] || [ $S/netlist.v -nt obj_dir/pt ]; then
   rm -rf obj_dir
-  verilator --binary --timing --trace --trace-underscore -j 1 -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \
+  verilator --cc --exe --main --timing --trace --trace-underscore -j 1 -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \
     -DGATE $DEFS -I$ROOT/src -I$ROOT/verification/tb --top-module power_tb -O1 -o pt \
     $PKGS $ROOT/src/main_memory_model.sv $ROOT/src/descriptor_memory.sv cells.v netlist_sim.v \
     $ROOT/verification/tb/power_tb.sv > build.log 2>&1 || { tail -20 build.log; exit 1; }
+  make -C obj_dir -f Vpower_tb.mk VM_PARALLEL_BUILDS=1 -j 1 >> build.log 2>&1 || { tail -20 build.log; exit 1; }
 fi
 mkdir -p "mem files"; cp "$ROOT/mem files"/*.mem "mem files"/ 2>/dev/null || true; cp "$ROOT/mem files"/*.mem . 2>/dev/null || true
 for MODE in dense sparse; do
   P=""; [ $MODE = sparse ] && P=+SPARSE
   obj_dir/pt $P +VCD=$W/act_$MODE.vcd | grep POWER_WINDOW | tee $W/window_$MODE.txt
+  SCOPE=power_tb/dut; grep -q "scope module TOP " $W/act_$MODE.vcd && SCOPE=TOP/power_tb/dut
   cat > p_$MODE.tcl <<TCL
 read_liberty $LIB
 read_verilog $W/netlist_sta.v
 link_design accelerator_top
 create_clock -name clk -period 10 [get_ports clk]
-read_vcd -scope TOP/power_tb/dut $W/act_$MODE.vcd
+read_vcd -scope $SCOPE $W/act_$MODE.vcd
 report_activity_annotation
 report_power -digits 6
 TCL
