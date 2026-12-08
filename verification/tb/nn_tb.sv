@@ -87,6 +87,10 @@ module nn_tb;
                     wait (dut.dmem.mem[GO_WORD] == 32'd0);
                     $sformat(fname, "nn_chunk_%0d.mem", c);
                     $readmemh(fname, dut.u_accelerator_top.u_scheduler_engine.u_shared_memory.memory);
+                    // the chunk was written behind the accelerator's back (a host DMA in a
+                    // real system would go through the window): drop the activation-reuse tags
+                    for (int s = 0; s < 2; s++) for (int i = 0; i < 2; i++)
+                        dut.u_accelerator_top.u_scheduler_engine.bt_v[s][i] = 1'b0;
                     @(posedge clk); dut.dmem.mem[GO_WORD] = 32'd1;
                 end
                 wait (dut.rf.regs[31] == 32'd1);

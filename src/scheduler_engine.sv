@@ -226,6 +226,38 @@ logic [63:0] shm_rdata;
 logic        shm_wr_en;
 logic [31:0] shm_wr_addr, shm_wr_data;
 
+//----------------------------------------------------------
+// Activation (srcB) reuse
+//
+// Each subsystem keeps its B operand in one of two B buffers, chosen per job
+// (independently of the A buffer). A tag per buffer records which B tile it
+// holds. If a job's B tile is already in a buffer, the job reads it from
+// there and its B transfer is skipped. Otherwise B is loaded into the buffer
+// the subsystem's previous job did NOT use: that job may still be computing,
+// and every older job of the subsystem has finished (a job is loaded only
+// after the one before it has entered the compute stage).
+// A tag is cleared when a result write-back writes any byte of its tile, and
+// all tags are cleared on any CPU store through the shared-memory window.
+// The read-after-write-back guard still holds a job at select until pending
+// write-backs to its sources are done, so a hit never races a write.
+// -DNO_B_REUSE: always load B (the previous behaviour).
+//----------------------------------------------------------
+`ifdef SINGLE_OPERAND_BUFFER
+localparam int BNBUF = 1;
+`else
+localparam int BNBUF = 2;
+`endif
+logic        bt_v    [0:1][0:1];        // [subsystem: 0 dense, 1 2:4][B buffer]
+logic [31:0] bt_addr [0:1][0:1];
+logic [31:0] bt_len  [0:1][0:1];
+logic [15:0] bt_k    [0:1][0:1];
+logic [15:0] bt_cols [0:1][0:1];
+logic [7:0]  bt_bpe  [0:1][0:1];
+logic [1:0]  b_last;                    // per subsystem: B buffer of its most recently loaded job
+logic [1:0]  b_match;
+logic        b_hit;                     // the job being started reuses a B buffer
+logic        b_buf;                     // B buffer the job being started uses
+
 dense_subsystem_wrapper #(
     .VERBOSE (VERBOSE),
     .EXT_MEM (1'b1)
@@ -235,6 +267,8 @@ dense_subsystem_wrapper #(
     .rst (rst),
 
         .start      (dense_start),
+    .b_reuse    (b_hit),
+    .b_sel      (b_buf),
     .go         (dense_go),
     .load_ready (dense_load_ready),
     .loaded     (dense_loaded),
@@ -285,6 +319,8 @@ sparse_subsystem_wrapper #(
     .rst (rst),
 
         .start      (sparse_start),
+    .b_reuse    (b_hit),
+    .b_sel      (b_buf),
     .go         (sparse_go),
     .load_ready (sparse_load_ready),
     .loaded     (sparse_loaded),
@@ -412,12 +448,12 @@ assign wb_needed       = descriptor_reg.flags[FLAG_WRITEBACK] || descriptor_reg.
 assign shm_rd_addr_int = wb_active ? wb_addr : shm_cpu_rd_addr;
 assign shm_cpu_rd_data = shm_rd_data_int;
 logic [31:0] wb_sum;
+logic [31:0] wb_res;                    // the result element the write-back stores
 `ifdef NO_ACCUMULATE
 // negative control: accumulate behaves like plain write-back
-assign wb_sum    = result_read_data[31:0];
+assign wb_sum    = wb_res;
 `else
-assign wb_sum    = wb_acc ? (shm_rd_data_int + result_read_data[31:0])
-                          : result_read_data[31:0];
+assign wb_sum    = wb_acc ? (shm_rd_data_int + wb_res) : wb_res;
 `endif
 // FLAG_RELU_ENABLE: clamp the stored value (after accumulation) at 0.
 // For a K-split layer, set it on the last tile only.
@@ -439,13 +475,31 @@ assign sparse_wb_en = wb_active &&  wb_sparse;
 // ---- compute stage ----------------------------------------------------
 `ifdef WIDE_MAC
 // The 8-lane 2:4 engine stores a row of 8 results every 5 cycles, faster than
-// the write-back reads them (1 per cycle), so a 2:4 compute must not start
-// while a 2:4 write-back is still reading. (The dense engine sends 8 results
-// per 9+ cycles, slower than the write-back, which starts first.)
-wire wide_wb_block = job_is_sparse && wb_busy && wb_sparse;
+// the write-back reads them (1 per cycle). So a 2:4 write-back reads a copy of
+// the 64 results taken when it launches (wb_snap), and the next 2:4 compute may
+// start at once. (The dense engine sends 8 results per 9+ cycles, slower than
+// the write-back, which starts first: no copy needed.)
+// -DNO_WB_SNAPSHOT: no copy; a 2:4 compute waits for the 2:4 write-back instead.
+`ifdef NO_WB_SNAPSHOT
+localparam bit WB_SNAP = 1'b0;
 `else
+localparam bit WB_SNAP = 1'b1;
+`endif
+wire wide_wb_block = !WB_SNAP && job_is_sparse && wb_busy && wb_sparse;
+`else
+localparam bit WB_SNAP = 1'b0;
 wire wide_wb_block = 1'b0;
 `endif
+logic [31:0] wb_snap [0:63];
+always_ff @(posedge clk)
+    if (WB_SNAP && wb_launch && c_sparse)
+        for (int i = 0; i < 64; i++)
+`ifdef __ICARUS__
+            wb_snap[i] <= u_sparse_subsystem.u_sparse_datapath.u_sparse_compute_8x8.result[i / 8][i % 8][31:0];
+`else
+            wb_snap[i] <= debug_sparse_result[i / 8][i % 8][31:0];
+`endif
+assign wb_res = (WB_SNAP && wb_sparse) ? wb_snap[wb_idx] : result_read_data[31:0];
 assign handoff    = (current_state == SCHED_HANDOFF) && !c_valid && !wide_wb_block;
 assign dense_go   = handoff && !job_is_sparse;
 assign sparse_go  = handoff &&  job_is_sparse;
@@ -536,7 +590,7 @@ always_ff @(posedge clk) if (!rst) begin
         && {debug_dense_result_row[2:0], debug_dense_result_col[2:0]} > wb_idx)
         $error("scheduler_engine: dense result %0d overwritten before write-back read it", 
                {debug_dense_result_row[2:0], debug_dense_result_col[2:0]});
-    if (wb_busy && wb_sparse && sparse_res_we && sparse_res_idx > wb_idx)
+    if (!WB_SNAP && wb_busy && wb_sparse && sparse_res_we && sparse_res_idx > wb_idx)
         $error("scheduler_engine: 2:4 result %0d overwritten before write-back read it", sparse_res_idx);
     if ((wb_busy && wb_idx == 6'd63) && (c_valid && c_end && !c_wb && c_leave))
         $error("scheduler_engine: two jobs retired in one cycle");
@@ -557,6 +611,66 @@ wire src_hits_c = c_valid && c_wb && (
     || (descriptor_in.flags[0] && ranges_overlap(descriptor_in.metadata_addr, 32'd64, c_dst, c_len)));
 assign wb_raw_hazard = src_hits_wb || src_hits_c;
 `endif
+
+// ---- activation reuse: lookup at SCHED_START, tag update, invalidation ----
+wire bs = job_is_sparse;                // subsystem of the job being started
+always_comb begin
+    for (int i = 0; i < 2; i++)
+        b_match[i] = (i < BNBUF) && bt_v[bs][i]
+                  && (bt_addr[bs][i] == descriptor_reg.srcB_addr)
+                  && (bt_k[bs][i]    == descriptor_reg.k)
+                  && (bt_cols[bs][i] == descriptor_reg.cols)
+                  && (bt_bpe[bs][i]  == descriptor_reg.bytes_per_element);
+end
+`ifdef NO_B_REUSE
+assign b_hit = 1'b0;
+`elsif SPARSE_READBACK
+assign b_hit = |b_match && !bs;         // the 2:4 read-back copies B from one scratchpad: no reuse
+`else
+assign b_hit = |b_match;
+`endif
+`ifdef REUSE_WRONG_TARGET
+// negative control: a miss loads B into the buffer of the previous job, which may still be computing
+assign b_buf = b_hit ? !b_match[0] : b_last[bs];
+`else
+assign b_buf = b_hit ? !b_match[0] : ((BNBUF == 2) ? !b_last[bs] : 1'b0);
+`endif
+
+wire [31:0] b_len_now = 32'(descriptor_reg.k) * 32'(descriptor_reg.cols)
+                      * 32'(descriptor_reg.bytes_per_element);
+wire        shm_wb_write  = dense_wb_en || sparse_wb_en;
+wire        shm_cpu_write = (shm_cpu_wr_en === 1'b1);
+
+always_ff @(posedge clk) begin
+    if (rst) begin
+        b_last <= 2'b00;
+        for (int s = 0; s < 2; s++)
+            for (int i = 0; i < 2; i++) begin
+                bt_v[s][i] <= 1'b0; bt_addr[s][i] <= '0; bt_len[s][i] <= '0;
+                bt_k[s][i] <= '0; bt_cols[s][i] <= '0; bt_bpe[s][i] <= '0;
+            end
+    end else begin
+        if (current_state == SCHED_START) begin
+            b_last[bs] <= b_buf;
+            if (!b_hit) begin
+                bt_v[bs][b_buf]    <= 1'b1;
+                bt_addr[bs][b_buf] <= descriptor_reg.srcB_addr;
+                bt_len[bs][b_buf]  <= b_len_now;
+                bt_k[bs][b_buf]    <= descriptor_reg.k;
+                bt_cols[bs][b_buf] <= descriptor_reg.cols;
+                bt_bpe[bs][b_buf]  <= descriptor_reg.bytes_per_element;
+            end
+        end
+`ifndef NO_REUSE_INVALIDATE
+        // after the update above, so an invalidation in the same cycle wins
+        for (int s = 0; s < 2; s++)
+            for (int i = 0; i < 2; i++)
+                if (shm_cpu_write
+                    || (shm_wb_write && ranges_overlap(wb_addr, 32'd4, bt_addr[s][i], bt_len[s][i])))
+                    bt_v[s][i] <= 1'b0;
+`endif
+    end
+end
 
 //----------------------------------------------------------
 // State Register

@@ -559,9 +559,19 @@ module accelerator_top_tb;
         end
     endtask
 
+    // Activation reuse: memory poked through this backdoor changes behind the
+    // accelerator's back (in the system only its own write-back and CPU stores
+    // through the window write it, and both clear the reuse tags). So the
+    // backdoor clears the tags too.
+    task automatic reuse_flush();
+        for (int s = 0; s < 2; s++)
+            for (int i = 0; i < 2; i++)
+                dut.u_scheduler_engine.bt_v[s][i] = 1'b0;
+    endtask
     task automatic poke_word(input bit to_sparse_mem, input integer byte_off, input logic [31:0] val);
         integer i;
         begin
+            reuse_flush();
             for (i = 0; i < 4; i = i + 1) begin
                 if (to_sparse_mem)
                     dut.u_scheduler_engine.u_shared_memory.memory[byte_off + i] = val[i*8 +: 8];

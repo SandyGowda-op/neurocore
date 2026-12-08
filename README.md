@@ -742,6 +742,49 @@ all 2:4 1,765 → 702, so dense ÷ 2:4 goes from 1.72× to 1.07×. With
 instead of 13.8 µs.
 Write-up: [8 MAC lanes](docs/results/2026-11-29-eight-mac-lanes.md) (results log, 2026-11-29).
 
+### Activation reuse: loading each activation tile once
+
+In a layer, every output tile multiplies the same activation tile (B) by a
+different weight tile (A). The compiler now orders each layer's jobs K-tile
+first, so the jobs that share an activation tile run back to back, and the
+hardware skips reloading a B tile it already holds:
+
+- Each subsystem has two B buffers, chosen per job independently of the A
+  buffers, each with a tag (address and shape of the tile it holds). A job whose
+  B tile is tagged reads it from that buffer and transfers only A (and 2:4
+  metadata). A miss loads B into the buffer the subsystem's previous job did
+  not use: that job may still be computing, and every older one has finished.
+- A tag is dropped when a result write-back writes any byte of its tile, and
+  all tags are dropped on any CPU store through the shared-memory window. The
+  read-after-write-back guard still holds a job until pending write-backs to its
+  sources are done, so a reused tile is never stale. (Testbenches that write
+  memory through a backdoor drop the tags too.)
+- 8 lanes only: a 2:4 write-back now reads a copy of the 64 results taken when
+  it launches, so the next 2:4 compute no longer waits for it. With reuse this
+  was the new 2:4 bottleneck.
+
+Loading a job takes 97 → 51 cycles (dense) and 88 → 42 (2:4) when B is
+reused. The cycle model tracks the tags and still matches the chip exactly.
+
+| 8 lanes, accelerator-busy cycles per image | before | reuse | + result copy |
+|---|---|---|---|
+| digits, all dense | 643 | 503 | 503 |
+| digits, all 2:4 | 593 | 576 | 432 |
+| Fashion-MNIST, all dense | 1,706 | 1,310 | 1,310 |
+| Fashion-MNIST, all 2:4 | 1,579 | 1,530 | 1,125 |
+
+Dense ÷ 2:4 on 8 lanes goes from 1.08× to 1.16× (both models). Digits sweep
+(360 images, cycles per image incl. CPU): dense 751 → 611, all 2:4 702 → 541.
+With 1 lane nothing changes (3,041 / 1,765): the next job's load was already
+hidden behind the compute. Mixed layers gain less than all-dense or all-2:4
+ones, because each subsystem keeps its own copy of the activation tile (digits
+with 9 of 40 tiles 2:4: 630 cycles per image, more than all dense).
+Area (unbuffered, sandbox Yosys): 1 lane 302,602 → 310,162 µm² (+2.5%),
+8 lanes 434,433 → 458,696 µm² (+5.6%; the result copy is 2,048 flip-flops).
+`-DNO_B_REUSE` and `-DNO_WB_SNAPSHOT` build without them; `JOB_ORDER=n` restores
+the old job order. Tests: `reuse_tb` (a 48-job mixed stream, and invalidation
+by write-back and by CPU store) with two negative controls.
+
 An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
 Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-up](docs/results/2026-11-28-sparse-operand-capture.md) (results log, 2026-11-28).
@@ -794,7 +837,11 @@ for timing), `sh scripts/synth_nangate.sh descriptor_fetch_unit 10`,
 - The CPU can't touch the shared memory until the accelerator is idle (it
   stalls). The job queue is one deep; dependent jobs (one reads the other's
   output) don't overlap; the result arrays are single copies (the write-back
-  stays ahead of the next compute by construction, checked by an assertion).
+  stays ahead of the next compute by construction, checked by an assertion;
+  the 8-lane 2:4 write-back reads a copy instead).
+- Activation reuse assumes the shared memory is written only by the
+  accelerator's write-back and by CPU stores through the window (true of this
+  system). Anything else that writes it must also clear the reuse tags.
 - A descriptor is one 8×8 tile; the double-buffered dense scheduler no longer
   loops over tiles (an assertion reports a multi-tile descriptor).
 - Write-back stores the low 32 bits of each result (no saturation yet).

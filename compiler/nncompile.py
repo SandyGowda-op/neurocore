@@ -110,9 +110,20 @@ def compile_model(model, test, nbatch):
                                     MEM_BASE + dst_off + n * 0x100, (8 << 16) | 8, (8 << 16) | 32,
                                     (32 << 16) | 32, (4 << 8) | fl]})
     tile_jobs(model["W1"], 32, model["flags1"], W1_OFF, lambda k: X_OFF + k * 0x100, H_OFF, True)    # srcB patched per batch
+    n1 = len(descs)
     tile_jobs(model["W2"], 16, model["flags2"], W2_OFF, lambda k: H_OFF + k * 0x100, OUT_OFF, False)
     assert len(descs) == 40
-    return mem, descs
+    return mem, order_jobs(descs[:n1]) + order_jobs(descs[n1:])
+
+# ---------------------------------------------------------------- job order
+# Within a layer, the jobs that share an activation tile (same K-tile k, so the
+# same srcB) run back to back: K-tile outer, output tile inner. The hardware then
+# loads each activation tile once per subsystem and reuses it (scheduler_engine).
+# Each output tile still sees its K-tiles in order (WRITEBACK first, ReLU last).
+# JOB_ORDER=n restores the old order (output tile outer).
+JOB_ORDER = os.environ.get("JOB_ORDER", "k")
+def order_jobs(layer):
+    return sorted(layer, key=(lambda d: (d["k"], d["n"])) if JOB_ORDER == "k" else (lambda d: (d["n"], d["k"])))
 
 # ---------------------------------------------------------------- bit-exact reference
 def golden(model, test, nbatch, descs):
@@ -144,7 +155,7 @@ def golden(model, test, nbatch, descs):
 # ---------------------------------------------------------------- CPU program
 GO_ADDR = 0x1FC                  # mailbox: the host writes 1 here once the descriptors are loaded
 BEQ = 0
-def program(nbatch):
+def program(nbatch, descs):
     p = [LW(4, 0, GO_ADDR), B(BEQ, 4, 0, -4)]  # wait for the host
     p += li(5, MEM_BASE + X_OFF)                 # x5  = this batch's X^T base
     p += li(6, 0x2000)                           # x6  = descriptor table
@@ -153,10 +164,11 @@ def program(nbatch):
     p += li(22, PRED_ADDR)                       # x22 = prediction pointer
     p += [ADDI(19, 0, 10), ADDI(23, 0, 8)]       # x19 = 10 classes, x23 = 8 images
     top_b = len(p)
+    idx = {(d["n"], d["k"]): i for i, d in enumerate(descs[:32])}    # layer-1 descriptor index
     for k in range(T):                           # patch layer-1 srcB (word 1) of the 4 descriptors using K-tile k
         p += [ADDI(8, 5, k * 0x100)]
         for n in range(4):
-            p += [SW(8, 6, (n * 8 + k) * 32 + 4)]
+            p += [SW(8, 6, idx[(n, k)] * 32 + 4)]
     for d in range(40):                          # run the 40 jobs (START waits while the previous one runs)
         p += [ADDI(7, 0, d), SETDESC(7), START]
     p += [ADDI(10, 0, 0)]                        # i = 0 (image)
@@ -197,6 +209,13 @@ COMPUTE = {0: 581, 1: 326}                       # 1 MAC lane per subsystem (def
 COMPUTE_WIDE = {0: 84, 1: 46}                    # -DWIDE_MAC: 8 lanes
 assert all(START_LAT + LOAD[k] + 1 + COMPUTE[k] + TAIL == JOB_CYCLES[(k, 0)] for k in (0, 1))
 WIDE = "WIDE_MAC" in os.environ.get("DEFS", "")  # the run scripts pass the build's defines in DEFS
+# Activation reuse: a job whose srcB tile is still in one of its subsystem's two B
+# buffers skips the B transfer (measured: reuse_tb). Tags as in scheduler_engine:
+# a miss loads into the buffer the subsystem's previous job did not use; a
+# write-back that overlaps a tile drops its tag.
+LOAD_HIT = {0: 51, 1: 42}                        # dense, 2:4 (B transfer skipped)
+REUSE = "NO_B_REUSE" not in os.environ.get("DEFS", "")
+WB_SNAPSHOT = "NO_WB_SNAPSHOT" not in os.environ.get("DEFS", "")   # 8 lanes: 2:4 write-back reads a copy
 
 def _ranges(d):
     w = d["words"]
@@ -204,24 +223,36 @@ def _ranges(d):
     src = [(w[0], 8 * sa), (w[1], 8 * sb)] + ([(w[2], 64)] if d["sparse"] else [])
     return src, (w[3], 8 * sc)
 
-def batch_cycles(descs, wide=None):
+def batch_cycles(descs, wide=None, reuse=None):
     """Accelerator-busy cycles for one batch of write-back jobs issued back to back.
     Event model: a job's load starts at `sel`; it enters the compute stage at `ho`
     once loaded and the stage is free; its write-back launches at `wl` when the
     compute is done and the write-back engine is free (busy WB_LEN + 1 cycles)."""
     wide = WIDE if wide is None else wide
+    reuse = REUSE if reuse is None else reuse
     comp = COMPUTE_WIDE if wide else COMPUTE
     sel, prev_wl, wb_free, last_sp_free = START_LAT, None, 0, 0
     pending = []                                 # (dst range, write-back end) for the guard
+    tags, b_last = {0: [None, None], 1: [None, None]}, {0: 0, 1: 0}   # B tile (start, bytes) per buffer
     for d in descs:
         sp = d["sparse"]
         src, dst = _ranges(d)
         for (lo, n), wb_end in pending:
             if wb_end > sel and any(a < lo + n and lo < a + m for a, m in src):
                 sel = wb_end                     # read-after-write-back guard
-        ready = max(sel + LOAD[sp], prev_wl if prev_wl is not None else 0)
-        if wide and sp:
-            ready = max(ready, last_sp_free - 1) # 8-lane 2:4: no compute while a 2:4 write-back reads
+        btile = (d["words"][1], 256)             # 8x8 tile of 4-byte elements
+        hit = reuse and btile in tags[sp]
+        if hit:
+            b_last[sp] = tags[sp].index(btile)
+        else:
+            b_last[sp] = 1 - b_last[sp]
+            tags[sp][b_last[sp]] = btile
+        lo, n = dst                              # this job's write-back drops overlapping tags
+        for s_ in (0, 1):
+            tags[s_] = [t if t is None or not (t[0] < lo + n and lo < t[0] + t[1]) else None for t in tags[s_]]
+        ready = max(sel + (LOAD_HIT if hit else LOAD)[sp], prev_wl if prev_wl is not None else 0)
+        if wide and sp and not WB_SNAPSHOT:
+            ready = max(ready, last_sp_free - 1) # 8-lane 2:4 without the result copy: no compute while a 2:4 write-back reads
         ho = ready + 1
         cd = ho + comp[sp]
         wl = max(cd, wb_free)                    # write-back launch (engine free)
@@ -250,7 +281,7 @@ def main():
             if a != last: f.write(f"@{a:x}\n")
             f.write(f"{mem[a]:02x}\n"); last = a + 1
     open(os.path.join(out, "nn_desc.mem"), "w").write("".join(f"{w:08x}\n" for d in descs for w in d["words"]))
-    open(os.path.join(out, "instruction_memory.mem"), "w").write("".join(f"{w & U32:08x}\n" for w in program(nbatch)))
+    open(os.path.join(out, "instruction_memory.mem"), "w").write("".join(f"{w & U32:08x}\n" for w in program(nbatch, descs)))
     open(os.path.join(out, "nn_golden_pred.mem"), "w").write("".join(f"{v:08x}\n" for v in preds))
     open(os.path.join(out, "nn_labels.mem"), "w").write("".join(f"{v:08x}\n" for v in y))
     open(os.path.join(out, "nn_golden_out_last.mem"), "w").write("".join(f"{v:08x}\n" for row in out_last for v in row))

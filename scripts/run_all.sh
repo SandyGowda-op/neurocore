@@ -134,6 +134,20 @@ DEFS="-DSINGLE_OPERAND_BUFFER" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
 r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo PASS || echo FAIL)
 check "  neg. control: single operand buffer (no load/compute overlap)" FAIL "$r"
 
+# 5c''. activation (srcB) reuse: 48-job mixed stream + invalidation by write-back and by CPU store, 5 seeds
+n=0
+for sd in 1 2 3 4 5; do
+  sh scripts/run_tb.sh reuse_tb +SEED=$sd >/dev/null 2>&1
+  grep -q "REUSE: PASS" results/reuse_tb.log && n=$((n+1))
+done
+check "activation reuse: stream + invalidation ($n/5 seeds)" PASS "$([ "$n" = 5 ] && echo PASS || echo FAIL)" "$(grep -o 'B reused by [0-9]* jobs' results/reuse_tb.log)"
+DEFS="-DNO_REUSE_INVALIDATE" sh scripts/run_tb.sh reuse_tb >/dev/null 2>&1
+r=$(grep -q "REUSE: PASS" results/reuse_tb.log && echo PASS || echo FAIL)
+check "  neg. control: reuse tags never invalidated" FAIL "$r"
+DEFS="-DREUSE_WRONG_TARGET" sh scripts/run_tb.sh reuse_tb >/dev/null 2>&1
+r=$(grep -q "REUSE: PASS" results/reuse_tb.log && echo PASS || echo FAIL)
+check "  neg. control: B loaded into the computing job's buffer" FAIL "$r"
+
 # 5d. RV32I integer ALU + branches vs a reference model (argmax + 50 random programs)
 s=$(TAGSUFFIX=_ok sh scripts/run_isa.sh 50 2>&1)
 r=$(echo "$s" | grep -q "isa: 51 passed, 0 failed" && echo PASS || echo FAIL)
@@ -168,7 +182,7 @@ check "cycle budget 5000/image: chip = model, within budget" PASS "$r" "busy $bu
 # 8 MAC lanes per subsystem (-DWIDE_MAC, a separate build: the default stays 1 lane).
 # Same functional checks; cycles must equal the pipeline model's 8-lane prediction.
 W="-DWIDE_MAC"
-for tb in accelerator_top_tb writeback_tb accumulate_tb relu_tb overlap_tb; do
+for tb in accelerator_top_tb writeback_tb accumulate_tb relu_tb overlap_tb reuse_tb; do
   DEFS="$W" sh scripts/run_tb.sh $tb >/dev/null 2>&1
   r=$(grep -qE "RESEARCH RUN : PASS|: PASS$|RESULT: PASS" results/$tb.log && ! grep -qE "\[FAIL\]|TIMEOUT|error:|overwritten before" results/$tb.log && echo PASS || echo FAIL)
   check "8 lanes: $tb" PASS "$r"

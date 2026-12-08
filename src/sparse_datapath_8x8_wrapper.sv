@@ -103,6 +103,8 @@ module sparse_datapath_8x8_wrapper #(
         input  logic compute_start,
     input  logic load_buf,          // operand register set the DMA capture writes
     input  logic comp_buf,          // operand register set the compute reads
+    input  logic load_buf_b,        // B register set the DMA capture writes (activation reuse)
+    input  logic comp_buf_b,        // B register set the compute reads
 
     output logic compute_busy,
     output logic compute_done,
@@ -555,7 +557,7 @@ module sparse_datapath_8x8_wrapper #(
     always_comb begin
         for (int rr = 0; rr < 8; rr++) begin
             for (int cc = 0; cc < 4; cc++) sparse_a[rr][cc] = op_a[comp_buf][rr][cc];
-            for (int cc = 0; cc < 8; cc++) dense_b[rr][cc]  = op_b[comp_buf][rr][cc];
+            for (int cc = 0; cc < 8; cc++) dense_b[rr][cc]  = op_b[comp_buf_b][rr][cc];
             for (int cc = 0; cc < 2; cc++) sparse_metadata[rr][cc] = op_m[comp_buf][rr][cc];
         end
     end
@@ -646,21 +648,21 @@ module sparse_datapath_8x8_wrapper #(
         else begin
             // data capture, two cycles after each request
                         if (va2) op_a[comp_buf][ix2[4:2]][ix2[1:0]]    <= sparse_a_rdata;
-            if (vb2) op_b[comp_buf][ix2[5:3]][ix2[2:0]]    <= sparse_b_rdata;
+            if (vb2) op_b[comp_buf_b][ix2[5:3]][ix2[2:0]]    <= sparse_b_rdata;
             if (vm2) op_m[comp_buf][ix2[3:1]][ix2[0]]      <= sparse_metadata_rdata[2:0];
 
             `ifndef SPARSE_READBACK
             if (cap_we) begin
                 case (cap_bk)
                     2'd0: if (cap_a0 < 32) op_a[load_buf][cap_a0[4:2]][cap_a0[1:0]] <= scratchpad_dma_wdata;
-                    2'd1: op_b[load_buf][cap_a0[5:3]][cap_a0[2:0]] <= scratchpad_dma_wdata;
+                    2'd1: op_b[load_buf_b][cap_a0[5:3]][cap_a0[2:0]] <= scratchpad_dma_wdata;
                     2'd2: if (cap_a0 < 16) op_m[load_buf][cap_a0[3:1]][cap_a0[0]] <= scratchpad_dma_wdata[2:0];
                     default: ;
                 endcase
                 if (cap_two) begin
                     case (cap_bk)
                         2'd0: if (cap_a1 < 32) op_a[load_buf][cap_a1[4:2]][cap_a1[1:0]] <= scratchpad_dma_wdata_hi;
-                        2'd1: op_b[load_buf][cap_a1[5:3]][cap_a1[2:0]] <= scratchpad_dma_wdata_hi;
+                        2'd1: op_b[load_buf_b][cap_a1[5:3]][cap_a1[2:0]] <= scratchpad_dma_wdata_hi;
                         2'd2: if (cap_a1 < 16) op_m[load_buf][cap_a1[3:1]][cap_a1[0]] <= scratchpad_dma_wdata_hi[2:0];
                         default: ;
                     endcase

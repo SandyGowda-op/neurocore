@@ -58,6 +58,8 @@ module dense_subsystem_wrapper #(
     //==========================================================================
 
         input  logic       start,       // load the next job's operands (only when load_ready)
+    input  logic       b_reuse,     // with start: B is already in buffer b_sel, skip its transfer
+    input  logic       b_sel,       // with start: B buffer this job uses
     input  logic       go,          // start the compute of the oldest loaded job
     output logic       load_ready,
     output logic       loaded,
@@ -190,6 +192,11 @@ output logic [31:0] debug_compute_output_count,
     localparam int BANK_DEPTH = 2 * SPAD_DEPTH;
     logic                        load_buf, comp_buf;
     wire  [BANK_AW-1:0]          dma_addr_buf = {load_buf, dma_addr};
+    // B has its own buffer choice (activation reuse, see scheduler_engine):
+    // latched at start; each loaded A buffer remembers the B buffer of its job.
+    logic                        skip_b_q, bsel_q;
+    logic                        slot_b [0:1];
+    wire  [BANK_AW-1:0]          dma_addr_b = {bsel_q, dma_addr};
     logic [31:0]                 dma_wdata;
     logic                        dma_pair;
     logic [31:0]                 dma_wdata_hi;
@@ -257,6 +264,21 @@ logic [31:0] compute_output_count;
     // Dense Scheduler
     //==========================================================================
 
+    tile_request_t generated_request_eff;
+    always_comb begin
+        generated_request_eff = generated_request;
+        if (skip_b_q) generated_request_eff.transfer_bytes_b = '0;
+    end
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            skip_b_q <= 1'b0; bsel_q <= 1'b0; slot_b[0] <= 1'b0; slot_b[1] <= 1'b0;
+        end else begin
+            if (start) begin skip_b_q <= b_reuse; bsel_q <= b_sel; end
+            if (loaded) slot_b[load_buf] <= bsel_q;
+        end
+    end
+
     dense_scheduler u_dense_scheduler (
 
         .clk               (clk),
@@ -285,7 +307,7 @@ logic [31:0] compute_output_count;
         .last_tile         (last_tile),
         .walker_done       (walker_done),
 
-        .generated_request (generated_request),
+        .generated_request (generated_request_eff),
 
         .transfer_ready    (transfer_ready),
         .transfer_done     (transfer_done),
@@ -337,7 +359,7 @@ compute_controller_pipelined #(
     .start        (compute_start),
 
         .base_addr_a  ({comp_buf, {SPAD_ADDR_WIDTH{1'b0}}}),
-        .base_addr_b  ({comp_buf, {SPAD_ADDR_WIDTH{1'b0}}}),
+        .base_addr_b  ({slot_b[comp_buf], {SPAD_ADDR_WIDTH{1'b0}}}),
 
     .stride_a     (16'd8),
     .stride_b     (16'd8),
@@ -603,7 +625,7 @@ compute_controller_pipelined #(
         // DMA port
         .dma_en       (dma_en && (dma_bank_sel == 2'b01)),
         .dma_we       (dma_we),
-        .dma_addr     (dma_addr_buf),
+        .dma_addr     (dma_addr_b),
         .dma_wdata    (dma_wdata),
         .dma_pair     (dma_pair),
         .dma_wdata_hi (dma_wdata_hi),

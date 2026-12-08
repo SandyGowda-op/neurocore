@@ -57,7 +57,17 @@ module relu_tb;
 
     integer errors = 0, seed = 1, seed_arg = 1;
 
+    // Activation reuse: memory poked through this backdoor changes behind the
+    // accelerator's back (in the system only its own write-back and CPU stores
+    // through the window write it, and both clear the reuse tags). So the
+    // backdoor clears the tags too.
+    task automatic reuse_flush();
+        for (int s = 0; s < 2; s++)
+            for (int i = 0; i < 2; i++)
+                dut.u_scheduler_engine.bt_v[s][i] = 1'b0;
+    endtask
     task automatic poke(input integer off, input logic [31:0] v);
+        reuse_flush();
         for (int i = 0; i < 4; i++) dut.u_scheduler_engine.u_shared_memory.memory[off + i] = v[i*8 +: 8];
     endtask
     function automatic logic [31:0] peek(input integer off);
@@ -196,6 +206,7 @@ module relu_tb;
             expect_dst ($sformatf("%s job: dst = max(C, 0)", tile_sparse(t) ? "sparse" : "dense "));
         end
         // same sparse tile with plain write-back: cycle reference
+        reuse_flush();   // compare like with like: this job loads its B tile too
         load_desc(7'd12, 1, 1'b1, F_WB);
         repeat (2) @(posedge clk);
         run_job(7'd12); cyc_wb = last_cycles;

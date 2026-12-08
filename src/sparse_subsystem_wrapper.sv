@@ -80,6 +80,8 @@ module sparse_subsystem_wrapper #(
     //==========================================================================
 
         input  logic        start,      // load the next job's operands (only when load_ready)
+    input  logic        b_reuse,    // with start: B is already in buffer b_sel, skip its transfer
+    input  logic        b_sel,      // with start: B buffer this job uses
     input  logic        go,         // start the compute of the oldest loaded job
     output logic        load_ready, // a load may start: loader idle and a buffer free
     output logic        loaded,     // pulse: a job's operands are in their buffer
@@ -204,11 +206,21 @@ module sparse_subsystem_wrapper #(
             seq_state <= seq_next;
     end
 
+    // B has its own buffer choice (activation reuse, see scheduler_engine)
+    logic bsel_q;
+    logic slot_b [0:1];
     always_ff @(posedge clk) begin
-        if (rst)
+        if (rst) begin
             sparse_tile_request_held <= '0;
-        else if (seq_state == SEQ_IDLE && start)
-            sparse_tile_request_held <= generated_request;
+            bsel_q <= 1'b0; slot_b[0] <= 1'b0; slot_b[1] <= 1'b0;
+        end else begin
+            if (seq_state == SEQ_IDLE && start) begin
+                sparse_tile_request_held <= generated_request;
+                if (b_reuse) sparse_tile_request_held.transfer_bytes_b <= '0;
+                bsel_q <= b_sel;
+            end
+            if (loaded) slot_b[lbuf] <= bsel_q;
+        end
     end
 
     // load side: SEQ_IDLE -> SEQ_ISSUE_REQUEST -> SEQ_WAIT_TRANSFER -> SEQ_IDLE
@@ -294,6 +306,8 @@ module sparse_subsystem_wrapper #(
                 .compute_start (compute_start),
         .load_buf      (lbuf),
         .comp_buf      (cbuf),
+        .load_buf_b    (bsel_q),
+        .comp_buf_b    (slot_b[cbuf]),
         .compute_busy  (compute_busy),
         .compute_done  (compute_done),
 

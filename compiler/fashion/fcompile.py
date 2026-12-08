@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 from nncompile import (batch_cycles, T, MEM_BASE, F_WB, F_ACC, F_RELU, F_SPARSE, PRED_ADDR, GO_ADDR, U32, s32,
                        ADDI, SLLI, LW, ADD, SW, LUI, B, BGE, BLT, BEQ, START, SETDESC, NOP, li,
-                       tiles, compress)
+                       tiles, compress, order_jobs, JOB_ORDER)
 
 MEM_SIZE, TILE = 0x20000, 0x100
 def SLL(rd, rs1, rs2): return (rs2 << 20) | (rs1 << 15) | (1 << 12) | (rd << 7) | 0x33
@@ -71,7 +71,9 @@ def build(model, test, nbatch):
                                     MEM_BASE + dst_off + n * TILE, (8 << 16) | 8, (8 << 16) | 32,
                                     (32 << 16) | 32, (4 << 8) | fl]})
     jobs(W1, n1 * T, model["flags1"], L["W1"], lambda k: L["X"] + k * TILE, L["H"], True)
+    nl1 = len(descs)
     jobs(W2, 16, model["flags2"], L["W2"], lambda k: L["H"] + k * TILE, L["OUT"], False)
+    descs = order_jobs(descs[:nl1]) + order_jobs(descs[nl1:])     # jobs sharing an activation tile together
     assert len(descs) <= 128
     return L, bpc, nchunk, wmem, chunks, descs, (k1, n1)
 
@@ -104,17 +106,25 @@ def program(L, bpc, nchunk, ndesc, k1, n1):
     p += li(22, PRED_ADDR)                       # x22 = prediction pointer
     p += li(29, L["batch_bytes"])                # x29 = bytes per batch of images
     p += [ADDI(19, 0, 10), ADDI(23, 0, 8), ADDI(21, 0, bpc), ADDI(28, 0, ndesc), ADDI(30, 0, 0)] + li(3, nchunk)
-    for n in range(n1):                          # x24.. = descriptor table base of layer-1 output tile n
-        p += li(24 + n, 0x2000 + n * k1 * 32)
+    if JOB_ORDER != "k":
+        for n in range(n1):                      # x24.. = descriptor table base of layer-1 output tile n
+            p += li(24 + n, 0x2000 + n * k1 * 32)
     top_chunk = len(p)
     p += [LW(4, 0, GO_ADDR), B(BEQ, 4, 0, -4)]  # wait for the host to load this chunk
     p += li(5, MEM_BASE + L["X"]) + [ADDI(20, 0, 0)]
     top_b = len(p)
     p += [ADDI(8, 5, 0)]                         # x8 = this batch's K-tile 0
-    for k in range(k1):                          # patch srcB (word 1) of the n1 descriptors using K-tile k
-        for n in range(n1):
-            p += [SW(8, 24 + n, k * 32 + 4)]
-        p += [ADDI(8, 8, TILE)]
+    if JOB_ORDER == "k":                         # descriptors k*n1 .. k*n1+n1-1 use K-tile k
+        p += li(24, 0x2000)                      # x24 = descriptor of (k, n = 0)
+        for k in range(k1):
+            for n in range(n1):
+                p += [SW(8, 24, n * 32 + 4)]
+            p += [ADDI(8, 8, TILE), ADDI(24, 24, n1 * 32)]
+    else:
+        for k in range(k1):                      # patch srcB (word 1) of the n1 descriptors using K-tile k
+            for n in range(n1):
+                p += [SW(8, 24 + n, k * 32 + 4)]
+            p += [ADDI(8, 8, TILE)]
     p += [ADDI(7, 0, 0)]
     top_j = len(p)
     p += [SETDESC(7), START, ADDI(7, 7, 1)]      # run all jobs (START waits while the previous one runs)
