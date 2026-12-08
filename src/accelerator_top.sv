@@ -155,6 +155,9 @@ module accelerator_top #(
 
     logic                        dfu_start;
     logic [DESC_INDEX_WIDTH-1:0] job_index;
+    logic [DESC_INDEX_WIDTH-1:0] dfu_index;
+    logic                        ctrl_desc_valid;
+    logic                        pf_busy, pf_valid;   // descriptor prefetch running / done (see the sequencer)
 
     logic        dfu_busy;
     logic        dfu_done;
@@ -169,7 +172,7 @@ module accelerator_top #(
         .rst (rst),
 
         .start            (dfu_start),
-        .descriptor_index (job_index),
+        .descriptor_index (dfu_index),
 
         .dfu_re          (dfu_re),
         .dfu_desc_idx    (dfu_desc_idx),
@@ -214,7 +217,7 @@ module accelerator_top #(
         .rst (rst),
 
         .descriptor_in          (dfu_descriptor_out),
-        .descriptor_valid       (dfu_done),
+        .descriptor_valid       (ctrl_desc_valid),
         .descriptor_error       (dfu_descriptor_error),
         .descriptor_error_code  (descriptor_error_t'(dfu_descriptor_error_code)),
 
@@ -320,7 +323,7 @@ module accelerator_top #(
     // stalls a further FMAC_START while accel_full is set.
     logic                        pending_valid;
     logic [DESC_INDEX_WIDTH-1:0] pending_index;
-    wire launch     = (top_state == TOP_IDLE) && (pending_valid || run);
+    wire launch     = (top_state == TOP_IDLE) && (pending_valid || run) && !pf_busy;
     wire run_queued = run && !((top_state == TOP_IDLE) && !pending_valid);
 
     always_ff @(posedge clk) begin
@@ -334,6 +337,38 @@ module accelerator_top #(
             pending_valid <= 1'b0;
         end
     end
+
+    // Descriptor prefetch. While a job runs and another is queued, the fetch unit
+    // reads the queued job's descriptor, so when the running job hands over, the
+    // queued one skips the fetch (about 20 cycles per job). The queued job's
+    // descriptor cannot change meanwhile: the CPU's stores to the descriptor
+    // table wait while a job is queued or a fetch is running.
+    // -DNO_DESC_PREFETCH: fetch only after launch (the previous behaviour).
+`ifdef NO_DESC_PREFETCH
+    localparam bit PREFETCH = 1'b0;
+`else
+    localparam bit PREFETCH = 1'b1;
+`endif
+    wire  pf_start  = PREFETCH && (top_state == TOP_WAIT_JOB) && pending_valid
+                    && !pf_busy && !pf_valid && !dfu_busy;
+    wire  pf_launch = launch && pending_valid && pf_valid;
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            pf_busy <= 1'b0; pf_valid <= 1'b0;
+        end else begin
+            if (pf_start)              pf_busy  <= 1'b1;
+            else if (pf_busy && dfu_done) begin pf_busy <= 1'b0; pf_valid <= 1'b1; end
+            if (pf_launch)             pf_valid <= 1'b0;
+        end
+    end
+`ifdef PREFETCH_WRONG_INDEX
+    // negative control: prefetch the running job's descriptor instead of the queued one's
+    assign dfu_index = job_index;
+`else
+    assign dfu_index = pf_start ? pending_index : job_index;
+`endif
+    // the controller sees a descriptor when a normal fetch ends, or when a prefetched job launches
+    assign ctrl_desc_valid = (top_state == TOP_WAIT_FETCH && dfu_done) || pf_launch;
 
     always_ff @(posedge clk) begin
         if (rst)
@@ -369,7 +404,9 @@ module accelerator_top #(
         case (top_state)
 
                         TOP_IDLE:
-                if (launch)
+                if (pf_launch)
+                    top_next = TOP_WAIT_JOB;      // descriptor already fetched
+                else if (launch)
                     top_next = TOP_FETCH;
 
             TOP_FETCH:
@@ -393,9 +430,9 @@ module accelerator_top #(
 
     end
 
-    assign dfu_start = (top_state == TOP_FETCH);
+    assign dfu_start = (top_state == TOP_FETCH) || pf_start;
             assign all_done  = job_retired_w || (top_state == TOP_WAIT_JOB && controller_error);
-    assign desc_fetch_busy = (top_state == TOP_FETCH) || (top_state == TOP_WAIT_FETCH);
+    assign desc_fetch_busy = (top_state == TOP_FETCH) || (top_state == TOP_WAIT_FETCH) || pf_busy;
     assign any_error = any_error_reg;
 
     assign debug_current_job_index = job_index;

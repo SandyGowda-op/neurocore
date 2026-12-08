@@ -147,6 +147,10 @@ check "  neg. control: reuse tags never invalidated" FAIL "$r"
 DEFS="-DREUSE_WRONG_TARGET" sh scripts/run_tb.sh reuse_tb >/dev/null 2>&1
 r=$(grep -q "REUSE: PASS" results/reuse_tb.log && echo PASS || echo FAIL)
 check "  neg. control: B loaded into the computing job's buffer" FAIL "$r"
+# descriptor prefetch: the queued job's descriptor is read while the previous job runs
+DEFS="-DPREFETCH_WRONG_INDEX" sh scripts/run_tb.sh overlap_tb >/dev/null 2>&1
+r=$(grep -q "OVERLAP: PASS" results/overlap_tb.log && echo PASS || echo FAIL)
+check "  neg. control: prefetch reads the running job's descriptor" FAIL "$r"
 
 # 5d. RV32I integer ALU + branches vs a reference model (argmax + 50 random programs)
 s=$(TAGSUFFIX=_ok sh scripts/run_isa.sh 50 2>&1)

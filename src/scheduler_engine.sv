@@ -639,6 +639,7 @@ assign b_buf = b_hit ? !b_match[0] : ((BNBUF == 2) ? !b_last[bs] : 1'b0);
 wire [31:0] b_len_now = 32'(descriptor_reg.k) * 32'(descriptor_reg.cols)
                       * 32'(descriptor_reg.bytes_per_element);
 wire        shm_wb_write  = dense_wb_en || sparse_wb_en;
+wire        b_set         = (current_state == SCHED_START) && !b_hit;   // a tag is (re)written this cycle
 wire        shm_cpu_write = (shm_cpu_wr_en === 1'b1);
 
 always_ff @(posedge clk) begin
@@ -662,11 +663,15 @@ always_ff @(posedge clk) begin
             end
         end
 `ifndef NO_REUSE_INVALIDATE
-        // after the update above, so an invalidation in the same cycle wins
+        // After the update above, so an invalidation in the same cycle wins. An
+        // entry replaced this cycle is checked against its NEW tile (checking the
+        // old one would drop the new tag when a write-back hits the old tile).
         for (int s = 0; s < 2; s++)
             for (int i = 0; i < 2; i++)
                 if (shm_cpu_write
-                    || (shm_wb_write && ranges_overlap(wb_addr, 32'd4, bt_addr[s][i], bt_len[s][i])))
+                    || (shm_wb_write && ranges_overlap(wb_addr, 32'd4,
+                            (b_set && s == int'(bs) && i == int'(b_buf)) ? descriptor_reg.srcB_addr : bt_addr[s][i],
+                            (b_set && s == int'(bs) && i == int'(b_buf)) ? b_len_now : bt_len[s][i])))
                     bt_v[s][i] <= 1'b0;
 `endif
     end

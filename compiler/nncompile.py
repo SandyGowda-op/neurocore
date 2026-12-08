@@ -216,6 +216,10 @@ WIDE = "WIDE_MAC" in os.environ.get("DEFS", "")  # the run scripts pass the buil
 LOAD_HIT = {0: 51, 1: 42}                        # dense, 2:4 (B transfer skipped)
 REUSE = "NO_B_REUSE" not in os.environ.get("DEFS", "")
 WB_SNAPSHOT = "NO_WB_SNAPSHOT" not in os.environ.get("DEFS", "")   # 8 lanes: 2:4 write-back reads a copy
+# Descriptor prefetch: the queued job's descriptor is read while the previous job
+# runs, so the next load starts 8 cycles after a hand-over instead of 27.
+PREFETCH = "NO_DESC_PREFETCH" not in os.environ.get("DEFS", "")
+FETCH_GAP_PF = 8
 
 def _ranges(d):
     w = d["words"]
@@ -260,7 +264,7 @@ def batch_cycles(descs, wide=None, reuse=None):
         if sp: last_sp_free = wb_free
         pending = [p for p in pending if p[1] > ho] + [(dst, wl + WB_LEN)]
         prev_wl = wl
-        sel = ho + FETCH_GAP
+        sel = ho + (FETCH_GAP_PF if PREFETCH else FETCH_GAP)
     return wb_free
 
 def main():

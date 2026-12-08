@@ -5,7 +5,7 @@
 #     NBATCH: batches of 8 test images               (default: all 45 = 360 images)
 # Retraining (needs numpy) is separate:  python3 compiler/train.py
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SRC="${SRC:-$ROOT/src}"; TBD="$ROOT/verification/tb"; MEM="$ROOT/mem files"
+SRC="${SRC:-$ROOT/src}"; TBD="${TBD:-$ROOT/verification/tb}"; MEM="$ROOT/mem files"
 MODEL=${1:-$ROOT/compiler/models/model_tau0.85.json}; NB=${2:-45}
 TAG=$(basename "$MODEL" .json)_$NB
 W="$ROOT/build/nn_$TAG"; rm -rf "$W"; mkdir -p "$W/mem files" "$ROOT/results"

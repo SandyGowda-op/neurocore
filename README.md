@@ -785,6 +785,38 @@ Area (unbuffered, sandbox Yosys): 1 lane 302,602 → 310,162 µm² (+2.5%),
 the old job order. Tests: `reuse_tb` (a 48-job mixed stream, and invalidation
 by write-back and by CPU store) with two negative controls.
 
+### Descriptor prefetch
+
+Between two jobs the sequencer used to read the next job's 8-word descriptor
+only after the previous job had handed over: 26 cycles from one load to the
+next, more than a third of an 8-lane 2:4 job. Now, while a job runs and another
+is queued, the fetch unit reads the queued job's descriptor in the background;
+when the running job hands over, the queued one goes straight to dispatch, and
+the next load starts 8 cycles after a hand-over instead of 27. The queued job's
+descriptor cannot change meanwhile: the CPU's descriptor-table stores already
+wait while a job is queued, and now also while a prefetch runs.
+`-DNO_DESC_PREFETCH` builds without it; `-DPREFETCH_WRONG_INDEX` (prefetch the
+running job's descriptor) is a negative control that must fail `overlap_tb`.
+
+| 8 lanes, accelerator cycles per image | reuse | + prefetch |
+|---|---|---|
+| digits, all dense | 503 | 477 |
+| digits, all 2:4 | 432 | 365 |
+| Fashion-MNIST, all dense | 1,310 | 1,244 |
+| Fashion-MNIST, all 2:4 | 1,125 | 948 |
+
+Dense ÷ 2:4 on 8 lanes is now **1.31×** (both models; it was 1.08× before
+reuse). Digits sweep (360 images, cycles per image incl. CPU): dense 611 → 585,
+all 2:4 541 → 474, and the mixed models now fall steadily with more 2:4 tiles
+(585, 587, 584, 579, 571, 534, 489, 474). 1 lane is unchanged (compute-bound).
+Area: 1 lane 310,162 → 310,594 µm² (+0.14%), 8 lanes 458,696 → 458,968 µm² (+0.06%).
+
+The exact cycle model caught a bug here: with prefetch, the chip ran 15 cycles
+per batch slower than predicted on one mixed model. A tag written in the same
+cycle as a write-back hit the tile it replaced was checked against the old tile
+and dropped, so a later job missed. Results were still correct (a miss only
+reloads); the fix checks a replaced entry against its new tile.
+
 An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
 Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-up](docs/results/2026-11-28-sparse-operand-capture.md) (results log, 2026-11-28).
