@@ -5,7 +5,7 @@
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SIZES=${1:-"16 32 48 64 80 96"}
 case "$DEFS" in *WIDE_MAC*) SFX=_8lanes;; *) SFX=;; esac
-CSV="$ROOT/results/gemm_sweep$SFX.csv"
+mkdir -p "$ROOT/results"; CSV="$ROOT/results/gemm_sweep$SFX.csv"
 echo "size,mode,jobs,macs,predicted,accel_busy,total_cycles,cycles_per_job,macs_per_cycle,c_words_ok,result" > "$CSV"
 printf "%-6s %-7s %6s %10s %10s %8s %9s %s\n" size mode jobs busy predicted cyc/job MAC/cyc result
 for s in $SIZES; do for m in dense sparse; do
