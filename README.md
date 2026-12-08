@@ -817,6 +817,41 @@ cycle as a write-back hit the tile it replaced was checked against the old tile
 and dropped, so a later job missed. Results were still correct (a miss only
 reloads); the fix checks a replaced entry against its new tile.
 
+### Larger workload: matrix multiply up to 96×96×96
+
+`compiler/gemm/gemm.py` compiles C = A × B (int8 operands, int32 results; A
+dense or pruned 2:4 along K) into one job per 8×8×8 tile and a CPU program that
+streams every job through a **single** descriptor-table entry: per job the CPU
+stores srcA (and metadata) and dst, and START; srcB and the flags change once
+per K-tile. Jobs run output-column tile outer, K-tile middle, row tile inner, so
+consecutive jobs share their B tile. 96×96×96 is 1,728 jobs, 13.5× the table's
+128 entries, and A, B and C fill 108 KB of the 128 KB shared memory.
+`sh scripts/run_gemm.sh M N K dense|sparse` checks every word of C against a
+Python reference and compares the accelerator-busy cycles with the cycle model;
+`sh scripts/run_gemm_sweep.sh` runs 16³ … 96³.
+
+| size | jobs | 1 lane, cycles/job dense / 2:4 | 8 lanes, cycles/job dense / 2:4 |
+|---|---|---|---|
+| 16³ | 8 | 605.0 / 348.9 | 115.9 / 91.4 |
+| 32³ | 64 | 584.9 / 329.7 | 92.8 / 70.7 |
+| 64³ | 512 | 582.4 / 327.3 | 87.9 / 67.0 |
+| 96³ | 1,728 | 582.1 / 327.1 | 86.8 / 66.2 |
+
+Every run is bit-exact and lands exactly on the cycle model, so the CPU keeps
+the queue full even while writing every descriptor. At 96³ the 2:4 speed-up is
+1.78× with 1 lane and 1.31× with 8, the same as the two networks; the 8-lane
+dense path sustains 5.9 of its 8 MACs per cycle (counting the CPU's cycles too).
+What each 8-lane feature does at 96³ (cycles per job, dense / 2:4): none 125 /
+116 (1.08×); + activation reuse 88 / 111 (0.79×: the 2:4 write-back wait now
+dominates); + 2:4 write-back copy 88 / 74 (1.20×); + descriptor prefetch 87 / 66
+(1.31×).
+
+Streaming through one entry relies on the descriptor-store guards. Removing
+both (`-DNO_QDESC_GUARD -DNO_DESC_STORE_GUARD`) corrupts C; removing only the
+queued-job guard is harmless *with* prefetch (the prefetch reads the queued
+descriptor while stores still wait, and later stores reach an entry already
+read) but corrupts C without it. Both are negative controls in the regression.
+
 An earlier loader/compute optimisation pass (tag `opt-v1`) took the
 dense job from 2487 to 826 cycles and the sparse job from 1255 to 610.
 Write-ups: [DMA](docs/results/2026-11-28-dma-one-beat-per-cycle.md), [2:4 start-up](docs/results/2026-11-28-sparse-operand-capture.md) (results log, 2026-11-28).

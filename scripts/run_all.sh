@@ -183,6 +183,24 @@ busy=$(echo "$s" | sed -n 's/.*accel_busy \([0-9]*\).*/\1/p')
 r=FAIL; echo "$s" | grep -q "NN RESULT: PASS" && [ -n "$busy" ] && [ "$busy" = "$pred" ] && [ "$busy" -le 80000 ] && r=PASS
 check "cycle budget 5000/image: chip = model, within budget" PASS "$r" "busy $busy, predicted $pred, budget 80000"
 
+# Large matrix multiply: all jobs streamed through ONE descriptor-table entry by the CPU.
+# Every word of C bit-exact, and the accelerator-busy cycles must equal the model.
+gemm_check() {   # gemm_check <label> <defs> <size> <mode>
+  out=$(DEFS="$2" sh scripts/run_gemm.sh $3 $3 $3 $4 2>&1)
+  pred=$(echo "$out" | sed -n 's/^PREDICTED accelerator cycles \([0-9]*\).*/\1/p')
+  busy=$(echo "$out" | sed -n 's/.*accel_busy \([0-9]*\).*/\1/p')
+  r=$(echo "$out" | grep -q "GEMM RESULT: PASS" && [ "$pred" = "$busy" ] && echo PASS || echo FAIL)
+  check "$1" PASS "$r" "busy $busy, predicted $pred"
+}
+gemm_check "matrix multiply 32^3 2:4 (64 jobs, 1 entry): bit-exact, chip = model" "" 32 sparse
+gemm_check "8 lanes: matrix multiply 64^3 dense (512 jobs): bit-exact, chip = model" "-DWIDE_MAC" 64 dense
+# Streaming through one entry needs the descriptor-store guards: without both of them
+# (or without the queued-job guard when there is no prefetch to cover it) C is wrong.
+r=$(DEFS="-DNO_QDESC_GUARD -DNO_DESC_STORE_GUARD" sh scripts/run_gemm.sh 32 32 32 sparse 2>&1 | grep -q "GEMM RESULT: PASS" && echo PASS || echo FAIL)
+check "  neg. control: matrix multiply, no descriptor-store guards" FAIL "$r"
+r=$(DEFS="-DNO_QDESC_GUARD -DNO_DESC_PREFETCH" sh scripts/run_gemm.sh 32 32 32 sparse 2>&1 | grep -q "GEMM RESULT: PASS" && echo PASS || echo FAIL)
+check "  neg. control: matrix multiply, no queued-descriptor guard, no prefetch" FAIL "$r"
+
 # 8 MAC lanes per subsystem (-DWIDE_MAC, a separate build: the default stays 1 lane).
 # Same functional checks; cycles must equal the pipeline model's 8-lane prediction.
 W="-DWIDE_MAC"
